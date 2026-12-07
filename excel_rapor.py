@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-Excel raporları (openpyxl).
-
-  write_bom_excel()       tek BOM:  Özet, BOM Listesi (hiyerarşik), kategori sayfaları,
-                          Kontrol Edilecekler, Eksik Dosya
-  write_combined_excel()  birden çok BOM: Özet, kategori sayfaları (projeler toplanmış),
-                          Kontrol Edilecekler
-"""
+"""Excel çıktıları: tek ürün ağacı (write_bom_excel) ve toplu liste (write_combined_excel)."""
 import io
 from collections import OrderedDict
 from datetime import datetime
@@ -34,11 +27,8 @@ IMG_PX = 32
 ROW_H_IMG = 27          # punto (~36 px)
 
 
-# --------------------------------------------------------------------------- #
-#  Ortak parça kaydı
-# --------------------------------------------------------------------------- #
 def build_parts(an, files=None, meta=None, downloaded=()):
-    """Analizdeki her benzersiz ürün için Excel'e yazılacak bilgiler. pid -> dict"""
+    """pid -> Excel satır verisi."""
     meta = meta or {}
     parts = OrderedDict()
     for pid, a in an.agg.items():
@@ -53,7 +43,7 @@ def build_parts(an, files=None, meta=None, downloaded=()):
         names = [x for f in FOLDERS for x in fn[f]]
         warns = sorted({meta[x]["warn"] for x in names if meta.get(x, {}).get("warn")})
         if len(fn["DXF"]) > 1:
-            warns.append(f"{len(fn['DXF'])} DXF var — çift sipariş riski")
+            warns.append(f"{len(fn['DXF'])} DXF dosyası")
         origs = [meta[x]["orig"] for x in names if x in meta and meta[x]["orig"] != x]
         parts[pid] = {
             "pid": pid, "code": r["code"], "name": r["name"], "uom": r["uom"],
@@ -66,7 +56,6 @@ def build_parts(an, files=None, meta=None, downloaded=()):
 
 
 class Sheet:
-    """Başlık, görsel, link yardımcılarıyla bir çalışma sayfası."""
 
     def __init__(self, wb, title, cols, widths, images, first=False):
         self.ws = wb.active if first else wb.create_sheet(title)
@@ -131,16 +120,12 @@ def _save(wb, path):
         raise ExportError(f"Excel yazılamadı, dosya açık olabilir: {path}")
 
 
-# --------------------------------------------------------------------------- #
-#  Tek BOM
-# --------------------------------------------------------------------------- #
 def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True):
     parts = build_parts(an, files, meta, downloaded)
     wb = Workbook()
     order = an.classifier.order
 
-    # --- Özet
-    ws = Sheet(wb, "Özet", ["Kategori", "Çeşit", "Toplam Adet", "⚠ Kontrol"], [24, 10, 14, 12],
+    ws = Sheet(wb, "Özet", ["Sınıf", "Kalem", "Toplam Miktar", "Kontrol Gereken"], [24, 10, 14, 16],
                False, first=True)
     for cat, v in an.category_stats().items():
         r = ws.row([cat, v["cesit"], v["adet"], v["kontrol"] or ""])
@@ -148,16 +133,15 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
             ws.fill(r, CHECK_FILL, [4])
     asm = sum(1 for p in parts.values() if not p["is_leaf"]) - 1
     ws.ws.append([])
-    for k, v in [("Ürün", f"{an.label}  —  {an.agg[an.pid]['r']['name']}"),
-                 ("Proje adedi", an.qty), ("Alt montaj", max(asm, 0)),
+    for k, v in [("Ürün", f"{an.label}  {an.agg[an.pid]['r']['name']}"),
+                 ("Miktar", an.qty), ("Alt Montaj", max(asm, 0)),
                  ("Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")),
-                 ("Program", f"BOM İndirici v{__version__}")]:
+                 ("Sürüm", __version__)]:
         ws.ws.append([k, v])
     ws.ws.column_dimensions["B"].width = 50
 
-    # --- Hiyerarşik BOM
-    cols = ["Görsel", "Seviye", "Poz", "Kod", "Ad", "Miktar", "Birim", "Toplam", "Kategori",
-            "Kontrol"] + FOLDERS + ["Uyarı"]
+    cols = ["Görsel", "Seviye", "Poz", "İç Referans", "Ürün Adı", "Miktar", "Birim", "Toplam Miktar",
+            "Sınıf", "Kontrol Notu"] + FOLDERS + ["Uyarı"]
     sh = Sheet(wb, "BOM Listesi", cols, [6, 7, 11, 20, 46, 8, 7, 9, 18, 34] + [18] * len(FOLDERS) + [30],
                images)
     sh.ws.sheet_properties.outlinePr.summaryBelow = False
@@ -183,22 +167,19 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
         sh.image(r, 1, row["pid"], p["image"])
     sh.finish()
 
-    # --- Kategori sayfaları
     leaves = [p for p in parts.values() if p["is_leaf"]]
     for cat in order:
         items = [p for p in leaves if p["cls"]["kategori"] == cat]
         if items:
             _category_sheet(wb, cat, items, images, projects=False)
 
-    # --- Kontrol edilecekler
     _check_sheet(wb, [p for p in leaves if p["cls"]["kontrol"]], images)
 
-    # --- Eksik dosya
-    ek = Sheet(wb, "Eksik Dosya", ["Kod", "Ad", "Kategori", "Toplam Adet", "Eksik", "Kullanıldığı Montajlar"],
+    ek = Sheet(wb, "Eksik Dosya", ["İç Referans", "Ürün Adı", "Sınıf", "Toplam Miktar", "Eksik", "Üst Montaj"],
                [20, 46, 18, 12, 18, 40], False)
     for p in leaves:
         cat = p["cls"]["kategori"]
-        # imal edilen parçaların teknik resmi (PDF) olmalı; standart/sarf/elektrik parçalar hariç
+        # Teknik resim yalnızca imal edilen parçalar için aranır.
         if cat in ("Sac", "Boru/Profil", an.classifier.default) and not p["files"]["PDF"]:
             r = ek.row([p["code"], p["name"], cat, p["total"], "PDF (teknik resim)",
                         ", ".join(p["parents"])])
@@ -211,9 +192,9 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
 def _category_sheet(wb, cat, items, images, projects):
     title = cat.replace("/", "-")[:31]
     file_col = {"Sac": "DXF", "Boru/Profil": "DXF / IGS"}.get(cat, "Dosyalar")
-    cols = ["Görsel", "Kod", "Ad", "Toplam Adet", "Birim",
-            "Projeler" if projects else "Kullanıldığı Montajlar", "PDF", file_col,
-            "Kaynak", "Kontrol", "Odoo'daki Ad", "Uyarı"]
+    cols = ["Görsel", "İç Referans", "Ürün Adı", "Toplam Miktar", "Birim",
+            "Ürün Ağaçları" if projects else "Üst Montaj", "PDF", file_col,
+            "Sınıflandırma Kaynağı", "Kontrol Notu", "Odoo Dosya Adı", "Uyarı"]
     sh = Sheet(wb, title, cols, [6, 20, 46, 12, 7, 36, 18, 40, 16, 34, 34, 30], images)
     for p in sorted(items, key=lambda x: (x["code"] or x["name"]).lower()):
         c = p["cls"]
@@ -232,9 +213,9 @@ def _category_sheet(wb, cat, items, images, projects):
 
 
 def _check_sheet(wb, items, images, projects=False):
-    cols = ["Görsel", "Kod", "Ad", "Atanan Kategori", "Neden", "Odoo Kategorisi", "Toplam Adet",
-            "Projeler" if projects else "Kullanıldığı Montajlar"]
-    sh = Sheet(wb, "Kontrol Edilecekler", cols, [6, 20, 46, 20, 40, 28, 12, 36], images)
+    cols = ["Görsel", "İç Referans", "Ürün Adı", "Atanan Sınıf", "Gerekçe", "Ürün Kategorisi (Odoo)",
+            "Toplam Miktar", "Ürün Ağaçları" if projects else "Üst Montaj"]
+    sh = Sheet(wb, "Kontrol Gereken", cols, [6, 20, 46, 20, 40, 28, 12, 36], images)
     for p in sorted(items, key=lambda x: (x["cls"]["kategori"], (x["code"] or "").lower())):
         r = sh.row(["", p["code"], p["name"], p["cls"]["kategori"], p["cls"]["neden"], p["categ"],
                     p["total"], p.get("projects_text") if projects else ", ".join(p["parents"])])
@@ -244,9 +225,6 @@ def _check_sheet(wb, items, images, projects=False):
     sh.finish()
 
 
-# --------------------------------------------------------------------------- #
-#  Birden çok BOM: toplu liste
-# --------------------------------------------------------------------------- #
 def write_combined_excel(path, analyses, images=True):
     merged = OrderedDict()
     for an in analyses:
@@ -264,13 +242,13 @@ def write_combined_excel(path, analyses, images=True):
         m["projects_text"] = ", ".join(f"{k}: {fmt_qty(v)}" for k, v in m["per_project"].items())
 
     wb = Workbook()
-    ws = Sheet(wb, "Özet", ["Proje (üst ürün)", "Ad", "Adet", "Parça çeşidi"], [24, 50, 8, 14],
+    ws = Sheet(wb, "Özet", ["İç Referans", "Ürün Adı", "Miktar", "Parça Kalemi"], [24, 50, 8, 14],
                False, first=True)
     for an in analyses:
         ws.row([an.label, an.agg[an.pid]["r"]["name"], an.qty, len(an.leaf_pids())])
         ws.link(ws.ws.max_row, 1, an.link(an.pid))
     ws.ws.append([])
-    ws.ws.append(["Kategori", "Çeşit", "Toplam Adet", "⚠ Kontrol"])
+    ws.ws.append(["Sınıf", "Kalem", "Toplam Miktar", "Kontrol Gereken"])
     for c in ws.ws[ws.ws.max_row]:
         c.font, c.fill = HDR_FONT, HDR_FILL
     order = analyses[0].classifier.order if analyses else []
@@ -285,7 +263,7 @@ def write_combined_excel(path, analyses, images=True):
             ws.row([cat] + stats[cat][:2] + [stats[cat][2] or ""])
     ws.ws.append([])
     ws.ws.append(["Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")])
-    ws.ws.append(["Program", f"BOM İndirici v{__version__}"])
+    ws.ws.append(["Sürüm", __version__])
 
     items = list(merged.values())
     for cat in order + [c for c in stats if c not in order]:

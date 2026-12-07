@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-Ürün görselleri: Odoo'dan toplu okuma, diskte önbellek, küçük resim üretimi.
-
-Önbellek mantığı: önce tüm ürünlerin image_128 *boyutu* okunur (bin_size, çok hafif).
-Boyutu önbellektekiyle aynı olan görsel tekrar indirilmez.
-"""
+"""Ürün görselleri: toplu okuma, disk önbelleği (boyut karşılaştırmalı), küçük resim."""
 import base64
 import io
 import json
@@ -12,7 +7,7 @@ import os
 
 try:
     from PIL import Image
-except ImportError:          # Pillow yoksa görseller atlanır, program çalışmaya devam eder
+except ImportError:
     Image = None
 
 FIELD = "image_128"
@@ -87,7 +82,7 @@ def fetch_images(odoo, pids, cache_dir=None, log=print, should_stop=None):
 
 
 def thumbnail_png(raw, size=32):
-    """Ham görsel -> kare PNG küçük resim baytları (Pillow yoksa / bozuksa None)."""
+    """Kare PNG küçük resim; başarısızsa None."""
     if Image is None or not raw:
         return None
     try:
@@ -99,7 +94,7 @@ def thumbnail_png(raw, size=32):
         buf = io.BytesIO()
         canvas.save(buf, "PNG")
         return buf.getvalue()
-    except Exception:  # noqa: bozuk / desteklenmeyen görsel (ör. SVG)
+    except Exception:  # noqa
         return None
 
 

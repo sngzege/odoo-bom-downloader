@@ -1,81 +1,105 @@
-# Odoo BOM & Teknik Dosya İndirici
+# odoo-bom-downloader
 
-Bir montaj kodundan (veya Odoo ürün linkinden) hiyerarşik BOM listesini ve parçaların
-PDF / DXF / IGS dosyalarını klasörlere ayırarak indirir.
+Odoo 15 ürün ağaçlarını (BOM) alt montajlarıyla birlikte açar; PDF, DXF ve IGS dosyalarını indirir, parça listesini Excel olarak üretir.
 
-## Dosyalar
-| Dosya | Ne işe yarar |
+## Özellikler
+
+- Birden fazla ürün ağacı için indirme listesi, ürün ağacı başına miktar
+- Önizleme: ürün ağacı ve parça listesi, sınıf, kontrol notu, Odoo bağlantısı
+- Parça sınıflandırma: Sac, Boru/Profil, Bağlantı Elemanı, Sarf Malzeme, Elektrik/Elektronik, Talaşlı İmalat
+- Excel: hiyerarşik BOM, sınıf sayfaları, kontrol listesi, eksik teknik resim listesi, ürün bağlantıları
+- Toplu liste: birden fazla ürün ağacının birleşik parça listesi
+- İsteğe bağlı ürün görselleri (liste, önizleme, Excel)
+
+## Kurulum
+
+Windows, Python 3.10+:
+
+```
+build_exe.bat
+```
+
+Çıktı: `dist\BOM_Indirici.exe`. Hedef bilgisayarda Python gerekmez.
+
+Geliştirme ortamında çalıştırma:
+
+```
+pip install openpyxl pillow keyring
+python bom_indirici.py
+```
+
+## Ayarlar
+
+| Alan | Açıklama |
 |---|---|
-| `bom_indirici.py` | Arayüz |
-| `odoo_bom_export.py` | Çekirdek (arayüz bunu kullanır; tek başına komut satırından da çalışır) |
-| `build_exe.bat` | Windows'ta tek dosyalık `BOM_Indirici.exe` üretir |
-| `calistir.bat` | .exe yapmadan, Python kurulu bilgisayarda arayüzü açar |
+| Odoo adresi | `odoo.firma.com` |
+| Veritabanı | Boş bırakılırsa otomatik |
+| Kullanıcı | Odoo giriş e-postası |
+| API anahtarı | Tercihlerim > Hesap Güvenliği > Yeni API Anahtarı (geliştirici modu) |
+| Ek alan | Dosyalar özel many2many alanındaysa: `product.template.<alan>` |
 
-## Kurulum (bir kez, Ege)
-1. Windows'ta Python 3.10+ kur ("Add to PATH" işaretli).
-2. Klasördeki `build_exe.bat`'a çift tıkla → `dist\BOM_Indirici.exe` oluşur.
-3. Bu .exe'yi planlama ekibine ver. Onların bilgisayarında Python gerekmez.
+Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde tutulur.
 
-> Windows SmartScreen ilk açılışta "tanınmayan uygulama" diyebilir → *Ek bilgi › Yine de çalıştır*.
+## Çıktı
 
-## Kullanım (planlama ekibi)
-1. İlk açılışta **Ayarlar** penceresi açılır:
-   - Odoo adresi: `odoo.firma.com` (link de yapıştırılabilir, sadece domain alınır)
-   - Veritabanı: boş bırakılabilir
-   - Kullanıcı: Odoo giriş e-postası
-   - API anahtarı: Odoo › sağ üst profil › Tercihlerim › Hesap Güvenliği › Yeni API Anahtarı
-   - **Bağlantıyı Test Et** → **Kaydet**
-2. Ana pencerede montaj kodunu yaz **ya da** Odoo'daki ürün sayfasının linkini yapıştır.
-3. İstediklerini işaretle: BOM listesi, PDF, DXF, IGS.
-4. Gerekirse kayıt yerini değiştir (varsayılan: `İndirilenler\Odoo_BOM`).
-5. **İndir**. Bitince klasör açılabilir:
 ```
-Odoo_BOM\DURAK-001\
-├── BOM_DURAK-001.xlsx
-├── PDF\
-├── DXF\    Dt00027-st37-2mm-12adet.dxf  ← adet montajdan hesaplanır
-└── IGS\
+<kayıt konumu>\
+├── Toplu_Liste_<tarih>.xlsx
+└── <iç referans>\
+    ├── BOM_<iç referans>.xlsx
+    ├── PDF\
+    ├── DXF\
+    └── IGS\
 ```
-Aynı montaj tekrar indirilirse eski PDF/DXF/IGS klasörlerinin silinip yenilenmesi sorulur.
 
-## Excel içeriği
-- **Hiyerarşik BOM** – Excel'in solundaki +/- ile açılır/kapanır, toplam miktarlar çarpılmış
-- **DXF Sac Listesi / IGS Profil Listesi / PDF Listesi** – aynı parça farklı montajlarda geçse de tek satır, toplam adet
-- **Eksik Dosya** – dosyası olmayan parçalar
-- Turuncu satırlar: isim kalıba uymuyor veya bir parçada birden çok DXF var → kontrol et
+### Dosya adları
 
-## Dosya adları
-- **PDF:** sadece parçanın iç referans kodu → `AS-3260.pdf`
-- **DXF:** Odoo'daki ad aynen korunur, sadece adet kısmı montaj adediyle değişir:
-  `PR-3262-stnpsl304-2mm-2adet.dxf` → `PR-3262-stnpsl304-2mm-12adet.dxf`.
-  Kod değişmez, önüne/arkasına bir şey eklenmez.
-- **FE-** ile başlayan DXF'ler (profil kesiti) hiç değiştirilmez.
-- Adında adet kısmı bulunmayan DXF'ler olduğu gibi iner ve Excel'de turuncu işaretlenir.
-- Adet değişimi arayüzdeki kutucukla kapatılabilir.
+| Tür | Kural |
+|---|---|
+| PDF | `<iç referans>.pdf` |
+| DXF | Odoo'daki ad korunur, yalnızca adet güncellenir: `...-2mm-2adet.dxf` → `...-2mm-12adet.dxf` |
+| DXF (`FE-`) | Profil kesiti, değiştirilmez |
+| IGS | Odoo'daki ad |
 
-## Linkler
-Kabul edilen Odoo linkleri: ürün (`product.template` / `product.product`) ve BOM (`mrp.bom`) form sayfaları.
-BOM linki verilirse tam o BOM kullanılır (ürünün birden çok BOM'u varsa işe yarar).
+### Excel sayfaları
 
-## Testler
-```bash
+| Sayfa | İçerik |
+|---|---|
+| Özet | Sınıf bazında kalem ve miktar |
+| BOM Listesi | Hiyerarşik ürün ağacı, gruplanabilir |
+| Sac, Boru-Profil, ... | Sınıf bazında toplam miktarlar |
+| Kontrol Gereken | Sınıfı ad eşleşmesiyle belirlenen parçalar |
+| Eksik Dosya | Teknik resmi olmayan imal parçaları |
+
+## Sınıflandırma
+
+Öncelik sırası:
+
+1. Montaj: ürün ağacı var
+2. Sac: DXF var
+3. Boru/Profil: IGS var veya DXF adı `FE-` ile başlıyor
+4. Odoo ürün kategorisi
+5. Ad eşleşmesi (kontrol notu eklenir)
+6. Talaşlı İmalat (kontrol notu eklenir)
+
+Elektrik/Elektronik yalnızca Odoo kategorisinden atanır. Kurallar `kurallar.json` dosyasındadır; Ayarlar > kurallar.json Düzenle ile `%APPDATA%\OdooBomIndirici\kurallar.json` kopyası düzenlenir.
+
+## Dosya kaynakları
+
+Dosyalar ürün kartındaki binary alanlardan okunur (`worksheet`, `x_studio_dxf_files`, `x_studio_dxf_dosyas`, `x_studio_step_dosyas`, `worksheet_other`). Yeni eklenen binary alanlar otomatik bulunur. Adı olmayan dosyaların türü içerikten belirlenir.
+
+## Komut satırı
+
+```
+python odoo_bom_export.py --kesif <iç referans>
+python odoo_bom_export.py --urun <iç referans> --adet 5
+```
+
+Bağlantı: `--url --db --user` veya `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_KEY`.
+
+## Test
+
+```
 pip install pytest openpyxl pillow
 python -m pytest tests
 ```
-
-## Komut satırı (isteğe bağlı)
-```bash
-python odoo_bom_export.py --kesif Dt00027            # dosyaların Odoo'da nerede durduğunu gösterir
-python odoo_bom_export.py --urun DURAK-001 --adet 5
-```
-Bağlantı: `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_KEY` ortam değişkenleri.
-
-## Notlar
-- API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde saklanır (keyring), ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json`.
-- Varyant bazlı BOM satır filtreleri ve birim dönüşümleri (kg ↔ adet) dikkate alınmaz.
-- Dosyalar ürün kartındaki dosya alanlarından okunur (`worksheet`, `x_studio_dxf_dosyas`, `x_studio_dxf_files`,
-  `x_studio_step_dosyas`, varyant için `worksheet_other`). Yeni bir dosya alanı eklenirse otomatik bulunur.
-- Dosya adı alanı olmayan dosyaların türü içeriğinden anlaşılır (PDF / DXF / IGS); bu DXF'lerde adet kalıbı
-  uygulanamaz, `<kod>-<adet>adet.dxf` olarak iner ve Excel'de turuncu işaretlenir.
-- Varyanta özel worksheet doluysa şablonun aynı türdeki dosyası yerine o alınır.
-- Ürünün sohbet/ek kayıtlarındaki dosyalar varsayılan olarak alınmaz (komut satırında `--sohbet-ekleri`).

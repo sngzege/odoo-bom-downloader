@@ -1,16 +1,14 @@
-# Değişiklik Günlüğü
+# Değişiklikler
 
-## [Yayınlanmadı] — 0.2.0
-### Planlanan
-- Çoklu BOM indirme listesi, önizleme penceresi
-- Ürün görselleri (arayüz + Excel), tek tıkla Odoo bağlantısı
-- Parça sınıflandırma (sac, boru/profil, bağlantı elemanı, sarf, elektrik, talaşlı) ve ⚠ kontrol işaretleri
+## 0.2.0
+- İndirme listesi: birden fazla ürün ağacı, ürün ağacı başına miktar
+- Önizleme penceresi: ürün ağacı, parça listesi, filtre, Odoo bağlantısı
+- Parça sınıflandırma, `kurallar.json`
+- Excel: sınıf sayfaları, Kontrol Gereken, Eksik Dosya, ürün bağlantıları
 - Toplu liste Excel'i
+- İsteğe bağlı ürün görselleri, disk önbelleği
+- Testler
 
-### Eklenen
-- Sahte Odoo ile otomatik testler (`tests/`)
-- Sürüm numarası pencere başlığında
-
-## [0.1.0] — 2026-12-07
-- İlk sürüm: hiyerarşik BOM, PDF/DXF/IGS indirme, DXF adet değişimi, FE- profil kuralı,
-  PDF adı = iç referans, tkinter arayüzü, exe derleme betiği
+## 0.1.0
+- Ürün ağacı açma, PDF/DXF/IGS indirme, DXF adet güncelleme, `FE-` kuralı
+- Arayüz, exe derleme betiği

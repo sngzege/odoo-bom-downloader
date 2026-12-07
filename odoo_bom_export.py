@@ -1,35 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-odoo_bom_export.py  —  Odoo 15 hiyerarşik BOM + teknik dosya dışa aktarıcı
+Odoo 15 ürün ağacı ve teknik dosya dışa aktarımı (çekirdek + komut satırı).
 
-Bir veya daha fazla üst ürünün (proje / ana montaj) ürün ağacını alt montajlara
-kadar açar ve şunları üretir:
+  python odoo_bom_export.py --kesif <iç referans>
+  python odoo_bom_export.py --urun <iç referans> [--adet N] [--zip]
 
-    <cikti>/<KOD>_<tarih>/
-        BOM_<KOD>.xlsx      -> Hiyerarşik BOM (gruplanabilir), DXF sac listesi,
-                               IGS profil listesi, eksik dosya listesi
-        PDF/                -> parçaların PDF'leri
-        DXF/                -> sac açılımları
-        IGS/                -> profil dosyaları (.igs / .iges)
-
-Kullanım
---------
-  # 1) Önce dosyaların Odoo'da nerede durduğunu bul (bir kez yeterli):
-  python odoo_bom_export.py --kesif PARCA-KODU
-
-  # 2) Dışa aktar:
-  python odoo_bom_export.py --urun PROJE-KODU
-  python odoo_bom_export.py --urun DURAK-001 --urun DURAK-002 --adet-dosya-adina --zip
-  python odoo_bom_export.py --bom-id 1234 --sadece-liste
-
-Bağlantı bilgileri ortam değişkenlerinden ya da argümanlardan okunur:
-  ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY  (ODOO_KEY: API anahtarı veya şifre)
-
-Gereksinim:  pip install openpyxl
+Bağlantı: --url --db --user --key veya ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY.
 """
 
-__version__ = "0.2.0-dev"
+__version__ = "0.2.0"
 
 import argparse
 import base64
@@ -43,7 +23,6 @@ import xmlrpc.client
 from collections import OrderedDict, defaultdict
 from datetime import datetime
 
-# Uzantı -> klasör eşlemesi. Yeni tür eklemek için buraya satır ekle.
 EXT_MAP = OrderedDict([
     (".pdf", "PDF"),
     (".dxf", "DXF"),
@@ -63,7 +42,7 @@ CHUNK = 200
 
 
 class ExportError(Exception):
-    """Kullanıcıya gösterilecek, anlaşılır hata."""
+    """Kullanıcıya gösterilen hata."""
 
 
 # --------------------------------------------------------------------------- #
@@ -147,12 +126,11 @@ def file_ext(att):
     return att.get("hint") or MIME_MAP.get(att.get("mimetype") or "")
 
 
-# Görsel alanları dosya alanı sayılmaz
 IMAGE_FIELD_RE = re.compile(r"^(image_|image_variant_|avatar_)")
 
 
 def field_hint(field_name):
-    """Dosya adı yoksa alan adından tür tahmini (ör. x_studio_dxf_dosyas -> .dxf)."""
+    """Alan adından dosya türü (dosya adı yoksa)."""
     f = field_name.lower()
     if "dxf" in f:
         return ".dxf"
@@ -162,7 +140,7 @@ def field_hint(field_name):
 
 
 def sniff_ext(raw):
-    """Dosya içeriğinden tür tespiti (dosya adı yoksa)."""
+    """İçerikten dosya türü."""
     if raw[:4] == b"%PDF":
         return ".pdf"
     if raw[:18] == b"AutoCAD Binary DXF":
@@ -177,7 +155,7 @@ def sniff_ext(raw):
 
 
 def fetch_data(odoo, att):
-    """Bir dosyanın base64 içeriği (ek kaydı veya dosya alanı)."""
+    """Dosyanın base64 içeriği."""
     if att.get("_data"):
         return att["_data"]
     if att.get("field"):
@@ -247,7 +225,7 @@ class BomExplorer:
             self.lines[m2o_id(ln["bom_id"])].append(ln)
 
     def load_tree(self, top_pids):
-        """Seviye seviye (BFS) tüm ağacı belleğe al."""
+        """Ağacı seviye seviye okur."""
         frontier, seen = list(top_pids), set()
         while frontier:
             self.ensure_products(frontier)
@@ -264,8 +242,7 @@ class BomExplorer:
             frontier = list(nxt)
 
     def discover_file_fields(self):
-        """Ürün kartındaki dosya (binary) alanlarını ve dosya adı alanlarını bulur.
-        Dönüş: [(model, alan, dosya_adı_alanı | None, etiket)]"""
+        """[(model, binary alan, dosya adı alanı | None, etiket)]"""
         if self.file_fields is not None:
             return self.file_fields
         attrs = ["type", "string", "related"]
@@ -370,7 +347,7 @@ class BomExplorer:
             self.atts[p].sort(key=lambda a: (a.get("create_date") or "", str(a["id"])))
 
     def _prefer_variant(self):
-        """Varyanta özel alanda (ör. worksheet_other) dosya varsa, aynı türdeki şablon dosyası atlanır."""
+        """Varyant dosyası varsa aynı türdeki şablon dosyası atlanır."""
         for p, items in self.atts.items():
             var_types = {file_ext(a) for a in items if a.get("model") == "product.product"}
             if var_types:
@@ -378,7 +355,7 @@ class BomExplorer:
                                                          and file_ext(a) in var_types)]
 
     def resolve_unknown(self, log=print, should_stop=None):
-        """Adı/türü belli olmayan dosya alanlarını indirip içeriğinden türünü bulur."""
+        """Adsız dosyaların türünü içerikten belirler."""
         for p, items in self.unknown.items():
             for a in items:
                 if should_stop and should_stop():
@@ -434,22 +411,19 @@ class BomExplorer:
 # --------------------------------------------------------------------------- #
 #  Dosya indirme
 # --------------------------------------------------------------------------- #
-# DXF adı:  <parça kodu>-<malzeme>-<kalınlık>mm-<adet>adet.dxf   (ör. Dt00027-st37-2mm-2adet)
-# Ayraç '-' veya '_' olabilir. Sadece son parçadaki sayı değiştirilir; kod, malzeme,
-# kalınlık, ayraç ve 'adet' yazımı aynen korunur.
+# DXF adı: <kod>-<malzeme>-<kalınlık>mm-<adet>adet. Yalnızca adet değişir.
 _NUM = r"\d+(?:[.,]\d+)?"
 DXF_QTY_RE = re.compile(
     rf"^(?P<prefix>.+?[-_]{_NUM}\s*mm)(?P<sep>[-_])(?P<qty>{_NUM})(?P<suffix>\s*(?:adet|ad|pcs)?)$",
     re.IGNORECASE)
-# kalınlıkta 'mm' yazılmamışsa: en az kod-malzeme-kalınlık-adet (4 parça) ve sonda 'adet'
+# 'mm' yoksa: en az 4 parça ve sonda 'adet'
 DXF_QTY_RE_LOOSE = re.compile(
     rf"^(?P<prefix>[^-_]+(?:[-_][^-_]+){{2,}})(?P<sep>[-_])(?P<qty>{_NUM})(?P<suffix>\s*(?:adet|ad))$",
     re.IGNORECASE)
 
 
 def override_qty(stem, qty):
-    """Dosya adındaki adedi montaj adediyle değiştirir; malzeme/kalınlığa dokunmaz.
-    Dönüş: (yeni_ad, uyarı | None)"""
+    """Yalnızca adet kısmını değiştirir. Dönüş: (ad, uyarı | None)"""
     for rx in (DXF_QTY_RE, DXF_QTY_RE_LOOSE):
         m = rx.match(stem)
         if m:
@@ -459,8 +433,7 @@ def override_qty(stem, qty):
 
 def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=False,
                    dxf_qty=True, folders=None, log=print, progress=None, should_stop=None):
-    """Her ürünün dosyasını bir kez indirir.
-    Dönüş: (pid -> {klasör: [dosya adları]},  dosya adı -> {'orig':..., 'warn':...})"""
+    """Dönüş: (pid -> {klasör: [dosya]}, dosya -> {'orig', 'warn'})"""
     totals = defaultdict(float)
     for r in rows:
         totals[r["pid"]] += r["total"]
@@ -500,21 +473,21 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
             warn = None
             ext_out = ext
             if folder == "PDF":
-                # PDF adı = sadece iç referans (Odoo'daki dosya adı / parça adı kullanılmaz)
+                # PDF adı = iç referans
                 stem = safe_name(code)
                 if qty_in_name:
                     stem = f"{stem}_{fmt_qty(totals[pid])}adet"
             elif folder == "DXF" and a.get("name"):
-                # DXF adı Odoo'daki gibi kalır; kod değişmez, önüne/arkasına bir şey eklenmez.
+                # DXF adı korunur; yalnızca adet güncellenir
                 orig = safe_name(a["name"])
                 m = re.match(r"^(.*?)(\.+dxf)$", orig, re.IGNORECASE)
                 stem, ext_out = (m.group(1), m.group(2)) if m else (orig, "")
                 if re.match(r"^FE-", stem, re.IGNORECASE):
-                    pass                      # profil kesiti: hiçbir şey değiştirilmez
+                    pass                      # profil kesiti: değiştirilmez
                 elif dxf_qty:
-                    stem, warn = override_qty(stem, totals[pid])   # sadece adet kısmı
+                    stem, warn = override_qty(stem, totals[pid])
             elif folder == "DXF":
-                stem = safe_name(code)        # Odoo'da dosya adı yoksa mecburen kod
+                stem = safe_name(code)        # dosya adı yok
                 warn = "Odoo'da dosya adı yok, parça koduyla kaydedildi"
             else:
                 stem = safe_name(os.path.splitext(a["name"] or "")[0] or code)
@@ -544,7 +517,7 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
 
 
 # --------------------------------------------------------------------------- #
-#  Keşif modu: dosyalar Odoo'da nerede?
+#  Keşif modu
 # --------------------------------------------------------------------------- #
 def discover(odoo, code):
     prods = odoo.search_read("product.product", [("default_code", "=", code)], PRODUCT_FIELDS, limit=1)
@@ -601,11 +574,10 @@ def discover(odoo, code):
 
 
 # --------------------------------------------------------------------------- #
-#  Girdi: ürün kodu veya Odoo sayfa linki
+#  Girdi çözümleme
 # --------------------------------------------------------------------------- #
 def parse_odoo_link(text):
-    """Odoo form linkinden (model, id) çıkarır. Link değilse None.
-    Ör: https://odoo.x.com/web#id=45&model=product.template&view_type=form"""
+    """Odoo form bağlantısı -> (model, id). Bağlantı değilse None."""
     text = text.strip()
     if not (re.match(r"^(https?://|www\.)", text) or re.search(r"/web[#?]|/odoo/", text)):
         return None
@@ -624,7 +596,7 @@ def parse_odoo_link(text):
 
 
 def resolve_input(odoo, text):
-    """Ürün kodu / linki -> (product.product id, klasör adı, zorunlu BOM | None, uyarı | None)"""
+    """-> (product.product id, etiket, BOM | None, uyarı | None)"""
     text = (text or "").strip()
     if not text:
         raise ExportError("Ürün kodu veya linki boş.")
@@ -667,10 +639,10 @@ def resolve_input(odoo, text):
 
 
 # --------------------------------------------------------------------------- #
-#  Analiz: ağaç + dosya bilgisi + sınıflandırma + görsel/link (indirmeden)
+#  Analiz
 # --------------------------------------------------------------------------- #
 def aggregate(rows):
-    """Aynı ürün ağaçta birden çok yerde geçse de tek kayıt: pid -> {r, total, parents}"""
+    """pid -> {r, total, parents}"""
     agg = OrderedDict()
     for r in rows:
         a = agg.setdefault(r["pid"], {"r": r, "total": 0.0, "parents": []})
@@ -681,7 +653,7 @@ def aggregate(rows):
 
 
 class Analysis:
-    """Bir üst ürünün okunmuş hali. Önizleme ve indirme aynı nesneyi kullanır."""
+    """Okunmuş ürün ağacı; önizleme ve indirmede ortak kullanılır."""
 
     def __init__(self, odoo, pid, label, qty, ex, rows, classifier):
         self.odoo, self.pid, self.label, self.qty = odoo, pid, label, qty
@@ -754,9 +726,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
                latest_only=False, dxf_qty=True, qty_in_name=False, extra_fields=(), clean=False,
                forced_bom=None, log=print, progress=None, should_stop=None, chatter=False,
                analysis=None, images=True, image_cache=None, classifier=None):
-    """Tek ürün için dışa aktarma. GUI ve komut satırı bunu çağırır.
-    want: {'PDF','DXF','IGS','BOM'} alt kümesi.  analysis: önceden yapılmış analiz (önizlemeden).
-    Dönüş: özet sözlük."""
+    """want: {PDF, DXF, IGS, BOM} alt kümesi. analysis: önceden okunmuş ağaç (isteğe bağlı)."""
     want = set(want)
     folders = [f for f in FOLDERS if f in want]
     if not folders and "BOM" not in want:
@@ -803,7 +773,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
 
     counts = {f: sum(len(v.get(f, [])) for v in files.values()) for f in folders}
 
-    # --- özet: parça (yaprak) sayısı ve dosya bazında adetler
+    # özet
     totals, leaf = defaultdict(float), set()
     for r in rows:
         totals[r["pid"]] += r["total"]
@@ -830,7 +800,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
         log(f"  {c:<20}: {v['cesit']} çeşit, {fmt_qty(v['adet'])} adet{mark}")
     log("─" * 44)
     if n_check:
-        warnings.append(f"{n_check} parçanın kategorisi tahmin edildi (Excel › Kontrol Edilecekler)")
+        warnings.append(f"Kontrol gereken sınıflandırma: {n_check} (Excel: Kontrol Gereken)")
 
     return {"outdir": outdir, "xlsx": xlsx, "counts": counts, "rows": len(rows),
             "warnings": warnings, "stats": stats, "analysis": an}

@@ -99,7 +99,7 @@ class TestExport(unittest.TestCase):
         res, _ = self.export(image_cache=os.path.join(self.tmp, "cache"))
         wb = load_workbook(res["xlsx"])
         for name in ["Özet", "BOM Listesi", "Sac", "Boru-Profil", "Bağlantı Elemanı",
-                     "Kontrol Edilecekler", "Eksik Dosya"]:
+                     "Kontrol Gereken", "Eksik Dosya"]:
             self.assertIn(name, wb.sheetnames)
         ws = wb["BOM Listesi"]
         self.assertTrue(ws["D2"].hyperlink.target.startswith("https://odoo.test/web#id=1001"))
