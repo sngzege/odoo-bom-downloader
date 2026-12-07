@@ -124,7 +124,7 @@ def durak_data():
     d.prod(10, "SM-0001", "EPDM Fitil 10x5", categ=4, uom="m")
     d.prod(11, "EL-0074", '74" LCD Ekran', categ=4)
     d.prod(12, "PR-5001", "Mil Ø20 Tornalı", **pdf("PR-5001.pdf"))
-    d.prod(13, "PR-5002", "Kapak Burcu")                     # dosyası yok -> talaşlı + eksik
+    d.prod(13, "PR-5002", "Kapak Burcu")                     # dosyası yok -> freze/tornalık + eksik
     d.prod(14, "PR-6001", "M6 Somun Kaynak Sacı", **dxf("PR-6001-dkp-1,5mm-4adet.dxf"))
     d.prod(15, "DR-M5-0001", "Kapak DR-M5 Plakası", **pdf("DR-M5-0001.pdf"))   # koddaki M5 sayılmamalı
     d.prod(16, "SM-0002", "Çift Taraflı Bant 19mm", categ=3, uom="m")           # Odoo'da sarf

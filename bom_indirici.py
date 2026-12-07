@@ -85,7 +85,7 @@ DEFAULTS = {
     "url": "", "db": "", "user": "", "key": "", "extra_field": "",
     "export_dir": default_export_dir(),
     "want_pdf": True, "want_dxf": True, "want_igs": True, "want_bom": True,
-    "dxf_qty": True, "images": False, "combined": True, "thumb_size": 32,
+    "dxf_qty": True, "images": False, "combined": True, "thumb_size": 32, "dxf_by_plate": True,
 }
 
 
@@ -363,12 +363,25 @@ class PreviewWindow(tk.Toplevel):
         flat_frame = ttk.Frame(nb)
         bar = ttk.Frame(flat_frame, padding=(0, 6))
         bar.pack(fill="x")
-        ttk.Label(bar, text="Filtre:").pack(side="left")
+        ttk.Label(bar, text="Sınıf:").pack(side="left")
         self.filter_var = tk.StringVar(value="Tümü")
         choices = ["Tümü", "⚠ Kontrol gereken"] + list(stats)
-        cb = ttk.Combobox(bar, textvariable=self.filter_var, values=choices, state="readonly", width=26)
-        cb.pack(side="left", padx=6)
+        cb = ttk.Combobox(bar, textvariable=self.filter_var, values=choices, state="readonly", width=22)
+        cb.pack(side="left", padx=(4, 12))
         cb.bind("<<ComboboxSelected>>", lambda e: self.fill_flat())
+        plates = sorted({p[2] for p in (an.plate(x) for x in an.leaf_pids()) if p})
+        ttk.Label(bar, text="Plaka:").pack(side="left")
+        self.plate_var = tk.StringVar(value="Tümü")
+        pc = ttk.Combobox(bar, textvariable=self.plate_var, values=["Tümü"] + plates, state="readonly", width=18)
+        pc.pack(side="left", padx=(4, 12))
+        pc.bind("<<ComboboxSelected>>", lambda e: self.fill_flat())
+        ttk.Label(bar, text="Ara:").pack(side="left")
+        self.search_var = tk.StringVar()
+        se = ttk.Entry(bar, textvariable=self.search_var, width=24)
+        se.pack(side="left", padx=4)
+        self.search_var.trace_add("write", lambda *a: self.fill_flat())
+        self.count_var = tk.StringVar()
+        ttk.Label(bar, textvariable=self.count_var, foreground="#555").pack(side="right")
         self.flat = self._make_tree(flat_frame, show_tree=False, parents_col=True)
         self.flat.master.pack(fill="both", expand=True)
         nb.add(flat_frame, text="  Parça Listesi  ")
@@ -385,20 +398,21 @@ class PreviewWindow(tk.Toplevel):
     # ---- tablo
     def _make_tree(self, parent, show_tree, parents_col=False):
         frame = ttk.Frame(parent)
-        cols = ["ad", "miktar", "toplam", "birim", "kategori", "dosyalar", "kontrol"]
+        cols = ["ad", "miktar", "toplam", "birim", "kategori", "plaka", "dosyalar", "kontrol"]
         if parents_col:
             cols.insert(6, "montajlar")
         tv = ttk.Treeview(frame, columns=cols, style="Thumb.Treeview",
                           show=("tree", "headings"), selectmode="browse")
         heads = {"ad": ("Ürün Adı", 230), "miktar": ("Miktar", 60), "toplam": ("Toplam Miktar", 105),
-                 "birim": ("Birim", 50), "kategori": ("Sınıf", 120), "dosyalar": ("Dosyalar", 90),
+                 "birim": ("Birim", 55), "kategori": ("Sınıf", 120), "plaka": ("Plaka", 115),
+                 "dosyalar": ("Dosyalar", 90),
                  "montajlar": ("Üst Montaj", 130), "kontrol": ("Kontrol Notu", 260)}
         tv.heading("#0", text="İç Referans")
         tv.column("#0", width=200 if show_tree else 150, stretch=False)
         for c in cols:
             tv.heading(c, text=heads[c][0], command=lambda c=c, t=tv: self.sort(t, c))
             tv.column(c, width=heads[c][1], stretch=c in ("ad", "kontrol"),
-                      anchor="e" if c in ("miktar", "toplam") else "w")
+                      anchor="center" if c in ("miktar", "toplam", "birim") else "w")
         if parents_col:
             tv["displaycolumns"] = [c for c in cols if c != "miktar"]
         bold = tkfont.nametofont("TkDefaultFont").copy()
@@ -429,7 +443,9 @@ class PreviewWindow(tk.Toplevel):
     def _values(self, pid, qty, total, parents=None):
         a = self.an.agg[pid]
         r, c = a["r"], self.an.cls[pid]
+        plate = self.an.plate(pid)
         vals = [r["name"], core.fmt_qty(qty), core.fmt_qty(total), r["uom"], c["kategori"],
+                plate[2] if plate else ("Belirsiz" if c["kategori"] == "Sac" else ""),
                 self._files_text(pid)]
         if parents is not None:
             vals.append(", ".join(parents))
@@ -461,19 +477,31 @@ class PreviewWindow(tk.Toplevel):
         tv.delete(*tv.get_children())
         tv.pid_of.clear()
         flt = self.filter_var.get()
+        pflt = self.plate_var.get()
+        q = siniflandirma.norm(self.search_var.get().strip())
+        n, total = 0, 0.0
         for pid in self.an.leaf_pids():
             c = self.an.cls[pid]
             if flt == "⚠ Kontrol gereken" and not c["kontrol"]:
                 continue
             if flt not in ("Tümü", "⚠ Kontrol gereken") and c["kategori"] != flt:
                 continue
+            plate = self.an.plate(pid)
+            if pflt != "Tümü" and (not plate or plate[2] != pflt):
+                continue
             a = self.an.agg[pid]
+            if q and q not in siniflandirma.norm(" ".join([a["r"]["code"], a["r"]["name"],
+                                                            plate[2] if plate else "", c["neden"]])):
+                continue
+            n += 1
+            total += a["total"]
             iid = f"p{pid}"
             kw = {"image": self._image(pid)} if self._image(pid) else {}
             tv.insert("", "end", iid=iid, text=" " + (a["r"]["code"] or a["r"]["name"]),
                       values=self._values(pid, a["total"], a["total"], a["parents"]),
                       tags=self._tags(pid, True), **kw)
             tv.pid_of[iid] = pid
+        self.count_var.set(f"{n} kalem, toplam {core.fmt_qty(total)}")
 
     def sort(self, tv, col):
         rev = getattr(tv, "_sort", None) == (col, False)
@@ -597,7 +625,7 @@ class App:
         for c, t, w, st in [("ad", "Ürün Adı", 360, True), ("adet", "Miktar", 60, False),
                             ("durum", "Durum", 240, False)]:
             self.list.heading(c, text=t)
-            self.list.column(c, width=w, stretch=st, anchor="e" if c == "adet" else "w")
+            self.list.column(c, width=w, stretch=st, anchor="center" if c == "adet" else "w")
         self.list.tag_configure("err", foreground="#b91c1c")
         self.list.tag_configure("ok", foreground="#15803d")
         ys = ttk.Scrollbar(lst, orient="vertical", command=self.list.yview)
@@ -636,15 +664,18 @@ class App:
         self.dxf_qty = tk.BooleanVar(value=self.cfg.get("dxf_qty", True))
         self.images = tk.BooleanVar(value=self.cfg.get("images", False) and gorsel.available())
         self.combined = tk.BooleanVar(value=self.cfg.get("combined", True))
+        self.dxf_by_plate = tk.BooleanVar(value=self.cfg.get("dxf_by_plate", True))
         ttk.Checkbutton(sel, text="DXF dosya adındaki adedi güncelle",
                         variable=self.dxf_qty).grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(sel, text="DXF dosyalarını plaka klasörlerine ayır (malzeme-kalınlık)",
+                        variable=self.dxf_by_plate).grid(row=2, column=0, columnspan=4, sticky="w")
         img_cb = ttk.Checkbutton(sel, text="Ürün görselleri (liste, önizleme, Excel) — işlem süresini uzatır",
                                  variable=self.images)
-        img_cb.grid(row=2, column=0, columnspan=4, sticky="w")
+        img_cb.grid(row=3, column=0, columnspan=4, sticky="w")
         if not gorsel.available():
             img_cb.config(state="disabled", text=img_cb.cget("text") + "  [Pillow yok]")
         ttk.Checkbutton(sel, text="Toplu liste (birden fazla ürün ağacı için birleşik Excel)",
-                        variable=self.combined).grid(row=3, column=0, columnspan=4, sticky="w")
+                        variable=self.combined).grid(row=4, column=0, columnspan=4, sticky="w")
 
         # --- Kayıt yeri
         out = ttk.LabelFrame(main, text=" Kayıt Konumu ", padding=10)
@@ -653,7 +684,7 @@ class App:
         self.dir_var = tk.StringVar(value=self.cfg.get("export_dir") or default_export_dir())
         ttk.Entry(out, textvariable=self.dir_var).grid(row=0, column=0, sticky="we")
         ttk.Button(out, text="Değiştir...", command=self.choose_dir).grid(row=0, column=1, padx=(6, 0))
-        ttk.Label(out, text="<kayıt konumu>\\<iç referans>\\PDF | DXF | IGS",
+        ttk.Label(out, text="<kayıt konumu>\\<iç referans>\\PDF | DXF\\<malzeme-kalınlık> | IGS",
                   foreground="#777").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # --- Butonlar
@@ -706,7 +737,8 @@ class App:
     def remember_choices(self):
         for k, v in self.want.items():
             self.cfg[k] = v.get()
-        self.cfg.update(dxf_qty=self.dxf_qty.get(), images=self.images.get(), thumb_size=self.thumb_size,
+        self.cfg.update(dxf_qty=self.dxf_qty.get(), dxf_by_plate=self.dxf_by_plate.get(),
+                        images=self.images.get(), thumb_size=self.thumb_size,
                         combined=self.combined.get(), export_dir=self.dir_var.get().strip())
         try:
             save_config(self.cfg)
@@ -990,7 +1022,8 @@ class App:
                 return
             clean = True
 
-        opts = dict(want=want, base=base, dxf_qty=self.dxf_qty.get(), images=self.images.get(),
+        opts = dict(want=want, base=base, dxf_qty=self.dxf_qty.get(), dxf_by_plate=self.dxf_by_plate.get(),
+                    images=self.images.get(),
                     combined=self.combined.get() and len(jobs) > 1 and "BOM" in want,
                     extra=self.cfg.get("extra_field", "").strip(), clean=clean)
         for iid, _ in jobs:
@@ -1016,7 +1049,8 @@ class App:
                         forced_bom=it["bom"], log=lambda m: put(("log", m)),
                         progress=lambda i, t, n=n: put(("progress", (n, len(jobs), i, t))),
                         should_stop=self.stop_flag.is_set, analysis=it.get("analysis"),
-                        images=opts["images"], image_cache=image_cache_dir(), classifier=classifier)
+                        images=opts["images"], image_cache=image_cache_dir(), classifier=classifier,
+                        dxf_by_plate=opts["dxf_by_plate"])
                     results.append((it["label"], res))
                     analyses.append(res["analysis"])
                     put(("analysis", (iid, res["analysis"])))

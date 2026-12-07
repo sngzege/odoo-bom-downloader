@@ -1,6 +1,9 @@
 # Değişiklikler
 
 ## 0.2.0
+- Plaka (malzeme-kalınlık) ayrıştırma: Excel sütunları, plaka özeti, önizleme filtresi, DXF alt klasörleri
+- Varsayılan sınıf adı: Freze / Tornalık
+- Sayısal sütunlar ortalı
 - İndirme listesi: birden fazla ürün ağacı, ürün ağacı başına miktar
 - Önizleme penceresi: ürün ağacı, parça listesi, filtre, Odoo bağlantısı
 - Parça sınıflandırma, `kurallar.json`

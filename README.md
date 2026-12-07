@@ -6,8 +6,10 @@ Odoo 15 ürün ağaçlarını (BOM) alt montajlarıyla birlikte açar; PDF, DXF 
 
 - Birden fazla ürün ağacı için indirme listesi, ürün ağacı başına miktar
 - Önizleme: ürün ağacı ve parça listesi, sınıf, kontrol notu, Odoo bağlantısı
-- Parça sınıflandırma: Sac, Boru/Profil, Bağlantı Elemanı, Sarf Malzeme, Elektrik/Elektronik, Talaşlı İmalat
-- Excel: hiyerarşik BOM, sınıf sayfaları, kontrol listesi, eksik teknik resim listesi, ürün bağlantıları
+- Parça sınıflandırma: Sac, Boru/Profil, Bağlantı Elemanı, Sarf Malzeme, Elektrik/Elektronik, Freze / Tornalık
+- Önizlemede sınıf, plaka ve metin filtresi
+- Excel: hiyerarşik BOM, sınıf sayfaları, plaka (malzeme-kalınlık) özeti, kontrol listesi, eksik teknik resim listesi, ürün bağlantıları
+- DXF dosyalarını plaka alt klasörlerine ayırma
 - Toplu liste: birden fazla ürün ağacının birleşik parça listesi
 - İsteğe bağlı ürün görselleri (liste, önizleme, Excel); görsele tıklama: büyük görsel, Ctrl + tekerlek: görsel boyutu
 
@@ -49,6 +51,9 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
     ├── BOM_<iç referans>.xlsx
     ├── PDF\
     ├── DXF\
+    │   ├── stnpsl304-2mm\
+    │   ├── st37-2mm\
+    │   └── FE-Profil\
     └── IGS\
 ```
 
@@ -59,15 +64,17 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
 | PDF | `<iç referans>.pdf` |
 | DXF | Odoo'daki ad korunur, yalnızca adet güncellenir: `...-2mm-2adet.dxf` → `...-2mm-12adet.dxf` |
 | DXF (`FE-`) | Profil kesiti, değiştirilmez |
+| DXF klasörü | Plaka seçeneği açıkken `<malzeme>-<kalınlık>mm`; `FE-` dosyaları `FE-Profil`, ayrıştırılamayanlar `Belirsiz` |
 | IGS | Odoo'daki ad |
 
 ### Excel sayfaları
 
 | Sayfa | İçerik |
 |---|---|
-| Özet | Sınıf bazında kalem ve miktar |
+| Özet | Sınıf bazında kalem ve miktar, plaka bazında kalem ve miktar |
 | BOM Listesi | Hiyerarşik ürün ağacı, gruplanabilir |
-| Sac, Boru-Profil, ... | Sınıf bazında toplam miktarlar |
+| Sac | Plaka, malzeme, kalınlık; plakaya göre sıralı |
+| Boru-Profil, ... | Sınıf bazında toplam miktarlar |
 | Kontrol Gereken | Sınıfı ad eşleşmesiyle belirlenen parçalar |
 | Eksik Dosya | Teknik resmi olmayan imal parçaları |
 
@@ -80,7 +87,7 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
 3. Boru/Profil: IGS var veya DXF adı `FE-` ile başlıyor
 4. Odoo ürün kategorisi
 5. Ad eşleşmesi (kontrol notu eklenir)
-6. Talaşlı İmalat (kontrol notu eklenir)
+6. Freze / Tornalık (kontrol notu eklenir)
 
 Elektrik/Elektronik yalnızca Odoo kategorisinden atanır. Kurallar `kurallar.json` dosyasındadır; Ayarlar > kurallar.json Düzenle ile `%APPDATA%\OdooBomIndirici\kurallar.json` kopyası düzenlenir.
 
@@ -92,7 +99,7 @@ Dosyalar ürün kartındaki binary alanlardan okunur (`worksheet`, `x_studio_dxf
 
 ```
 python odoo_bom_export.py --kesif <iç referans>
-python odoo_bom_export.py --urun <iç referans> --adet 5
+python odoo_bom_export.py --urun <iç referans> --adet 5 --dxf-plaka
 ```
 
 Bağlantı: `--url --db --user` veya `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_KEY`.

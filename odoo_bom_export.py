@@ -422,6 +422,32 @@ DXF_QTY_RE_LOOSE = re.compile(
     re.IGNORECASE)
 
 
+PLATE_RE = re.compile(rf"[-_](?P<mat>[^-_\s]+)[-_](?P<thk>{_NUM})\s*mm(?=[-_]|$)", re.IGNORECASE)
+PLATE_PROFILE = "FE-Profil"
+PLATE_UNKNOWN = "Belirsiz"
+
+
+def dxf_stem(name):
+    return re.sub(r"\.+dxf$", "", (name or "").strip(), flags=re.IGNORECASE)
+
+
+def parse_plate(name):
+    """DXF adından (malzeme, kalınlık). Ör: X-stnpsl304-2mm-2adet.dxf -> ('stnpsl304', '2')"""
+    found = list(PLATE_RE.finditer(dxf_stem(name)))
+    if not found:
+        return None
+    m = found[-1]
+    return m.group("mat").lower(), m.group("thk").replace(".", ",")
+
+
+def plate_key(name, profile_prefixes=("FE-",)):
+    """Plaka klasör adı: 'stnpsl304-2mm', profil kesiti için 'FE-Profil', bilinmiyorsa 'Belirsiz'."""
+    if any((name or "").upper().startswith(p.upper()) for p in profile_prefixes):
+        return PLATE_PROFILE
+    p = parse_plate(name)
+    return f"{p[0]}-{p[1]}mm" if p else PLATE_UNKNOWN
+
+
 def override_qty(stem, qty):
     """Yalnızca adet kısmını değiştirir. Dönüş: (ad, uyarı | None)"""
     for rx in (DXF_QTY_RE, DXF_QTY_RE_LOOSE):
@@ -432,8 +458,9 @@ def override_qty(stem, qty):
 
 
 def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=False,
-                   dxf_qty=True, folders=None, log=print, progress=None, should_stop=None):
-    """Dönüş: (pid -> {klasör: [dosya]}, dosya -> {'orig', 'warn'})"""
+                   dxf_qty=True, folders=None, log=print, progress=None, should_stop=None,
+                   dxf_by_plate=False):
+    """Dönüş: (pid -> {klasör: [dosya]}, dosya -> {'orig', 'warn', 'sub'})"""
     totals = defaultdict(float)
     for r in rows:
         totals[r["pid"]] += r["total"]
@@ -506,12 +533,16 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
             if not data:
                 log(f"  ! boş dosya atlandı: {a.get('name') or a.get('label')}")
                 continue
-            with open(os.path.join(outdir, folder, fname), "wb") as fh:
+            sub = plate_key(a.get("name")) if (folder == "DXF" and dxf_by_plate) else ""
+            target = os.path.join(outdir, folder, sub) if sub else os.path.join(outdir, folder)
+            os.makedirs(target, exist_ok=True)
+            with open(os.path.join(target, fname), "wb") as fh:
                 fh.write(base64.b64decode(data))
             result[pid][folder].append(fname)
             orig = a.get("name") or f"[{a.get('label') or a.get('field')} alanı, dosya adı yok]"
-            meta[fname] = {"orig": orig, "warn": warn}
-            shown = f"{folder}/{fname}" + (f"   (Odoo: {orig})" if fname != orig else "")
+            meta[fname] = {"orig": orig, "warn": warn, "sub": sub}
+            rel = f"{folder}/{sub}/{fname}" if sub else f"{folder}/{fname}"
+            shown = rel + (f"   (Odoo: {orig})" if fname != orig else "")
             log(f"  [{n}/{n_total}] {shown}" + (f"   ! {warn}" if warn else ""))
     return result, meta
 
@@ -670,6 +701,16 @@ class Analysis:
             out[EXT_MAP[file_ext(a)]].append(a.get("name") or "")
         return out
 
+    def plate(self, pid):
+        """Sac parça için (malzeme, kalınlık, plaka); değilse None."""
+        if self.cls.get(pid, {}).get("kategori") != "Sac":
+            return None
+        for name in self.file_names(pid).get("DXF", []):
+            p = parse_plate(name)
+            if p:
+                return p[0], p[1], f"{p[0]}-{p[1]}mm"
+        return None
+
     def link(self, pid):
         tid = m2o_id(self.ex.products[pid]["product_tmpl_id"])
         return f"{self.base_url}/web#id={tid}&model=product.template&view_type=form"
@@ -725,7 +766,7 @@ def analyze(odoo, pid, label, qty=1.0, extra_fields=(), chatter=False, forced_bo
 def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=1.0,
                latest_only=False, dxf_qty=True, qty_in_name=False, extra_fields=(), clean=False,
                forced_bom=None, log=print, progress=None, should_stop=None, chatter=False,
-               analysis=None, images=True, image_cache=None, classifier=None):
+               analysis=None, images=True, image_cache=None, classifier=None, dxf_by_plate=False):
     """want: {PDF, DXF, IGS, BOM} alt kümesi. analysis: önceden okunmuş ağaç (isteğe bağlı)."""
     want = set(want)
     folders = [f for f in FOLDERS if f in want]
@@ -755,7 +796,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     if folders:
         log("Dosyalar indiriliyor...")
         files, meta = download_files(odoo, ex, rows, outdir, qty_in_name, latest_only, dxf_qty,
-                                     folders, log, progress, should_stop)
+                                     folders, log, progress, should_stop, dxf_by_plate)
         n_warn = sum(1 for v in meta.values() if v["warn"])
         if n_warn:
             warnings.append(f"{n_warn} dosyada isim sorunu var (Excel'de turuncu satırlar)")
@@ -847,6 +888,7 @@ def main(argv=None, odoo=None):
                     help="Ekleri tutan özel m2m alan, ör. product.template.x_worksheet_ids")
     ap.add_argument("--adet-dosya-adina", action="store_true",
                     help="PDF/IGS dosya adlarına da toplam adedi ekle (DXF'te zaten varsayılan)")
+    ap.add_argument("--dxf-plaka", action="store_true", help="DXF dosyalarını plaka alt klasörlerine ayır")
     ap.add_argument("--dxf-adet-koru", action="store_true",
                     help="DXF adındaki adedi değiştirme (varsayılan: montaj adediyle değiştirilir)")
     ap.add_argument("--son-dosya", action="store_true", help="Her türden sadece en yeni dosyayı al")
@@ -879,7 +921,7 @@ def main(argv=None, odoo=None):
         outdir = os.path.join(a.cikti, f"{label}_{datetime.now():%Y%m%d_%H%M}")
         res = run_export(odoo, pid, label, outdir, want, a.adet, a.son_dosya,
                          not a.dxf_adet_koru, a.adet_dosya_adina, a.ek_alan,
-                         chatter=a.sohbet_ekleri)
+                         chatter=a.sohbet_ekleri, dxf_by_plate=a.dxf_plaka)
         if a.zip:
             print(f"Zip:   {shutil.make_archive(outdir, 'zip', outdir)}")
         print(f"Bitti -> {outdir}\n")

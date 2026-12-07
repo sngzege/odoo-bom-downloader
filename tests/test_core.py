@@ -35,6 +35,17 @@ class TestNaming(unittest.TestCase):
             self.assertEqual(new, stem)
             self.assertIsNotNone(warn)
 
+    def test_parse_plate(self):
+        pp, pk = core.parse_plate, core.plate_key
+        self.assertEqual(pp("PR-3262-stnpsl304-2mm-2adet..DXF"), ("stnpsl304", "2"))
+        self.assertEqual(pp("AS-3093-ST37-2MM-2ADET.dxf"), ("st37", "2"))
+        self.assertEqual(pp("PR-6001-dkp-1.5mm-4adet.dxf"), ("dkp", "1,5"))
+        self.assertEqual(pp("DT-00027_al5754_3mm_1adet.dxf"), ("al5754", "3"))
+        self.assertIsNone(pp("civata-sablonu.dxf"))
+        self.assertEqual(pk("PR-6001-dkp-1,5mm-4adet.dxf"), "dkp-1,5mm")
+        self.assertEqual(pk("FE-80x40x3-4adet.dxf"), core.PLATE_PROFILE)
+        self.assertEqual(pk("civata-sablonu.dxf"), core.PLATE_UNKNOWN)
+
     def test_parse_link(self):
         p = core.parse_odoo_link
         self.assertIsNone(p("AS-3050"))
@@ -91,7 +102,7 @@ class TestExport(unittest.TestCase):
         self.assertEqual(cats["Sac"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
         self.assertEqual(cats["Boru/Profil"]["cesit"], 2)    # FE- DXF + adsız IGS
         self.assertEqual(cats["Bağlantı Elemanı"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
-        self.assertEqual(cats["Talaşlı İmalat"]["cesit"], 4)      # LCD ekran Odoo'da etiketsiz -> tahmin
+        self.assertEqual(cats["Freze / Tornalık"]["cesit"], 4)      # LCD ekran Odoo'da etiketsiz -> tahmin
         self.assertNotIn("Elektrik/Elektronik", cats)
 
     def test_excel_sheets_and_links(self):
@@ -101,6 +112,13 @@ class TestExport(unittest.TestCase):
         for name in ["Özet", "BOM Listesi", "Sac", "Boru-Profil", "Bağlantı Elemanı",
                      "Kontrol Gereken", "Eksik Dosya"]:
             self.assertIn(name, wb.sheetnames)
+        sac = wb["Sac"]
+        hdr = [c.value for c in sac[1]]
+        self.assertEqual(hdr[3:6], ["Plaka", "Malzeme", "Kalınlık (mm)"])
+        plates = [sac.cell(row=i, column=4).value for i in range(2, sac.max_row + 1)]
+        self.assertEqual(plates, sorted(plates))
+        self.assertIn("stnpsl304-2mm", plates)
+        self.assertEqual(sac.cell(row=2, column=7).alignment.horizontal, "center")
         ws = wb["BOM Listesi"]
         self.assertTrue(ws["D2"].hyperlink.target.startswith("https://odoo.test/web#id=1001"))
         try:
@@ -116,6 +134,13 @@ class TestExport(unittest.TestCase):
         self.export(image_cache=cache)
         full_image_reads = [c for c in self.odoo.calls if "image_128" in c[2] and not c[3]]
         self.assertEqual(full_image_reads, [])
+
+    def test_dxf_plate_subfolders(self):
+        _, out = self.export(dxf_by_plate=True)
+        dxf = os.path.join(out, "DXF")
+        self.assertEqual(sorted(os.listdir(dxf)), ["FE-Profil", "dkp-1,5mm", "st37-2mm", "stnpsl304-2mm"])
+        self.assertEqual(os.listdir(os.path.join(dxf, "stnpsl304-2mm")), ["PR-3262-stnpsl304-2mm-2adet..DXF"])
+        self.assertEqual(os.listdir(os.path.join(dxf, "FE-Profil")), ["FE-80x40x3-4adet.dxf"])
 
     def test_qty_multiplier(self):
         _, out = self.export(qty=5)

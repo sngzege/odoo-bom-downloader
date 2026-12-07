@@ -37,14 +37,14 @@ def load_rules(user_path=None):
         if p and os.path.isfile(p):
             with open(p, encoding="utf-8") as fh:
                 return json.load(fh)
-    return {"profil_dxf_on_ekleri": ["FE-"], "kategoriler": {}, "varsayilan_kategori": "Talaşlı İmalat"}
+    return {"profil_dxf_on_ekleri": ["FE-"], "kategoriler": {}, "varsayilan_kategori": "Freze / Tornalık"}
 
 
 class Classifier:
     def __init__(self, rules=None):
         self.rules = rules or load_rules()
         self.profile_prefixes = [norm(p) for p in self.rules.get("profil_dxf_on_ekleri", ["FE-"])]
-        self.default = self.rules.get("varsayilan_kategori", "Talaşlı İmalat")
+        self.default = self.rules.get("varsayilan_kategori", "Freze / Tornalık")
         self.cats = []      # [(ad, odoo_ifadeler, [(derlenmiş desen, açıklama)])]
         for name, r in self.rules.get("kategoriler", {}).items():
             words, rxs = [], []

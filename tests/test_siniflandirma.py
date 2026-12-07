@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from siniflandirma import Classifier, norm  # noqa: E402
 
 C = Classifier()
-BE, SARF, ELK, TAL = "Bağlantı Elemanı", "Sarf Malzeme", "Elektrik/Elektronik", "Talaşlı İmalat"
+BE, SARF, ELK, TAL = "Bağlantı Elemanı", "Sarf Malzeme", "Elektrik/Elektronik", "Freze / Tornalık"
 
 
 def cls(name, categ="All / Genel", **kw):
