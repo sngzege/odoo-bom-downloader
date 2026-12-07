@@ -544,126 +544,6 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
 
 
 # --------------------------------------------------------------------------- #
-#  Excel
-# --------------------------------------------------------------------------- #
-def write_excel(path, rows, explorer, files, title, meta=None, downloaded=None):
-    meta = meta or {}
-    downloaded = set(downloaded if downloaded is not None else (FOLDERS if files is not None else []))
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
-    from openpyxl.utils import get_column_letter
-
-    def names_for(pid, folder):
-        if files is not None and folder in downloaded:
-            return files.get(pid, {}).get(folder, [])
-        return [a["name"] for a in explorer.atts.get(pid, []) if EXT_MAP[file_ext(a)] == folder]
-
-    hdr_font = Font(bold=True, color="FFFFFF")
-    hdr_fill = PatternFill("solid", fgColor="1F4E78")
-    asm_fill = PatternFill("solid", fgColor="DDEBF7")
-    miss_fill = PatternFill("solid", fgColor="FCE4D6")
-
-    def header(ws, cols, widths):
-        ws.append(cols)
-        for c in ws[1]:
-            c.font, c.fill = hdr_font, hdr_fill
-            c.alignment = Alignment(vertical="center")
-        for i, w in enumerate(widths, 1):
-            ws.column_dimensions[get_column_letter(i)].width = w
-        ws.freeze_panes = "A2"
-
-    wb = Workbook()
-
-    # 1) Hiyerarşik BOM
-    ws = wb.active
-    ws.title = "Hiyerarşik BOM"
-    header(ws, ["Seviye", "Poz", "Kod", "Ad", "Miktar", "Birim", "Toplam Miktar",
-                "Tip", "Kategori"] + FOLDERS + ["Dosyalar"],
-           [7, 12, 22, 50, 9, 8, 13, 9, 22] + [6] * len(FOLDERS) + [60])
-    ws.sheet_properties.outlinePr.summaryBelow = False
-    for r in rows:
-        flags = []
-        all_names = []
-        for f in FOLDERS:
-            nm = names_for(r["pid"], f)
-            flags.append(len(nm) if nm else "")
-            all_names += nm
-        ws.append([r["level"], r["pos"], r["code"], ("    " * r["level"]) + r["name"],
-                   r["qty"], r["uom"], r["total"], r["kind"], r["categ"]] + flags +
-                  [", ".join(all_names)])
-        row = ws.max_row
-        if r["level"]:
-            ws.row_dimensions[row].outline_level = min(r["level"], 7)
-        if not r["is_leaf"]:
-            for c in ws[row][:9]:
-                c.fill = asm_fill
-                c.font = Font(bold=True)
-    ws.auto_filter.ref = ws.dimensions
-
-    # 2) Klasör bazlı düz sipariş listeleri (aynı parça birden çok yerde -> toplanır)
-    agg = OrderedDict()
-    for r in rows:
-        a = agg.setdefault(r["pid"], {"r": r, "total": 0.0, "parents": []})
-        a["total"] += r["total"]
-        if r["parent"] and r["parent"] not in a["parents"]:
-            a["parents"].append(r["parent"])
-
-    sheet_titles = {"DXF": "DXF Sac Listesi", "IGS": "IGS Profil Listesi", "PDF": "PDF Listesi"}
-    for f in [x for x in FOLDERS if x != "PDF"] + ["PDF"]:
-        ws2 = wb.create_sheet(sheet_titles.get(f, f"{f} Listesi"))
-        header(ws2, ["Kod", "Ad", "Toplam Adet", "Birim", "Kullanıldığı Montajlar", f"{f} Dosyası",
-                     "Odoo'daki Ad", "Uyarı"],
-               [22, 50, 12, 8, 40, 60, 50, 50])
-        for pid, a in agg.items():
-            nm = names_for(pid, f)
-            if nm:
-                r = a["r"]
-                origs = [meta.get(x, {}).get("orig") or x for x in nm]
-                warns = sorted({meta[x]["warn"] for x in nm if meta.get(x, {}).get("warn")})
-                if f == "DXF" and len(nm) > 1:
-                    warns.append(f"{len(nm)} DXF var — çift sipariş riski, geçerli olanı kontrol et")
-                ws2.append([r["code"], r["name"], a["total"], r["uom"],
-                            ", ".join(a["parents"]), ", ".join(nm),
-                            ", ".join(o for o, x in zip(origs, nm) if o != x), "; ".join(warns)])
-                if warns:
-                    for c in ws2[ws2.max_row]:
-                        c.fill = miss_fill
-        ws2.auto_filter.ref = ws2.dimensions
-
-    # 3) Eksik dosya: yaprak parçalar
-    ws3 = wb.create_sheet("Eksik Dosya")
-    header(ws3, ["Kod", "Ad", "Kategori", "Toplam Adet", "Eksik", "Kullanıldığı Montajlar"],
-           [22, 50, 25, 12, 20, 40])
-    for pid, a in agg.items():
-        r = a["r"]
-        if not r["is_leaf"]:
-            continue
-        have = {f for f in FOLDERS if names_for(pid, f)}
-        missing = []
-        if "PDF" not in have:
-            missing.append("PDF")
-        if not have & {"DXF", "IGS"}:
-            missing.append("DXF/IGS")
-        if missing:
-            ws3.append([r["code"], r["name"], r["categ"], a["total"], " + ".join(missing),
-                        ", ".join(a["parents"])])
-            if len(missing) == 2:
-                for c in ws3[ws3.max_row]:
-                    c.fill = miss_fill
-    ws3.auto_filter.ref = ws3.dimensions
-
-    # 4) Bilgi
-    ws4 = wb.create_sheet("Bilgi")
-    for k, v in [("Başlık", title), ("Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")),
-                 ("Satır sayısı", len(rows)), ("Benzersiz ürün", len(agg))]:
-        ws4.append([k, v])
-    ws4.column_dimensions["A"].width = 18
-    ws4.column_dimensions["B"].width = 60
-
-    wb.save(path)
-
-
-# --------------------------------------------------------------------------- #
 #  Keşif modu: dosyalar Odoo'da nerede?
 # --------------------------------------------------------------------------- #
 def discover(odoo, code):
@@ -786,11 +666,97 @@ def resolve_input(odoo, text):
     return pid, label, bom, warn
 
 
+# --------------------------------------------------------------------------- #
+#  Analiz: ağaç + dosya bilgisi + sınıflandırma + görsel/link (indirmeden)
+# --------------------------------------------------------------------------- #
+def aggregate(rows):
+    """Aynı ürün ağaçta birden çok yerde geçse de tek kayıt: pid -> {r, total, parents}"""
+    agg = OrderedDict()
+    for r in rows:
+        a = agg.setdefault(r["pid"], {"r": r, "total": 0.0, "parents": []})
+        a["total"] += r["total"]
+        if r["parent"] and r["parent"] not in a["parents"]:
+            a["parents"].append(r["parent"])
+    return agg
+
+
+class Analysis:
+    """Bir üst ürünün okunmuş hali. Önizleme ve indirme aynı nesneyi kullanır."""
+
+    def __init__(self, odoo, pid, label, qty, ex, rows, classifier):
+        self.odoo, self.pid, self.label, self.qty = odoo, pid, label, qty
+        self.ex, self.rows = ex, rows
+        self.agg = aggregate(rows)
+        self.classifier = classifier
+        self.cls = {}
+        self.images = {}          # pid -> ham görsel baytları
+        self.base_url = getattr(odoo, "url", "")
+
+    def file_names(self, pid):
+        out = defaultdict(list)
+        for a in self.ex.atts.get(pid, []):
+            out[EXT_MAP[file_ext(a)]].append(a.get("name") or "")
+        return out
+
+    def link(self, pid):
+        tid = m2o_id(self.ex.products[pid]["product_tmpl_id"])
+        return f"{self.base_url}/web#id={tid}&model=product.template&view_type=form"
+
+    def classify_all(self):
+        for pid, a in self.agg.items():
+            r = a["r"]
+            bom = self.ex.bom_of.get(pid)
+            self.cls[pid] = self.classifier.classify(
+                r["name"], r["categ"], has_bom=not r["is_leaf"],
+                bom_type=(bom or {}).get("type", "normal"), file_names=self.file_names(pid))
+
+    def leaf_pids(self):
+        return [p for p, a in self.agg.items() if a["r"]["is_leaf"]]
+
+    def category_stats(self):
+        st = OrderedDict((c, {"cesit": 0, "adet": 0.0, "kontrol": 0}) for c in self.classifier.order)
+        for p in self.leaf_pids():
+            c = self.cls[p]
+            s = st.setdefault(c["kategori"], {"cesit": 0, "adet": 0.0, "kontrol": 0})
+            s["cesit"] += 1
+            s["adet"] += self.agg[p]["total"]
+            s["kontrol"] += 1 if c["kontrol"] else 0
+        return OrderedDict((k, v) for k, v in st.items() if v["cesit"])
+
+
+def analyze(odoo, pid, label, qty=1.0, extra_fields=(), chatter=False, forced_bom=None,
+            classifier=None, images=False, image_cache=None, log=print, should_stop=None):
+    from siniflandirma import Classifier
+    ex = BomExplorer(odoo, extra_fields, chatter)
+    if forced_bom:
+        ex.bom_of[pid] = forced_bom
+    log(f"[{label}] BOM ağacı okunuyor...")
+    ex.load_tree([pid])
+    rows = ex.flatten([pid], qty)
+    log(f"  {len(rows)} satır, {len(ex.products)} benzersiz ürün")
+    log("  Dosya alanları okunuyor...")
+    ex.load_attachments()
+    if ex.unknown:
+        log(f"  {sum(len(v) for v in ex.unknown.values())} dosyanın adı yok, içeriğinden türü bulunuyor...")
+        ex.resolve_unknown(log, should_stop)
+    an = Analysis(odoo, pid, label, qty, ex, rows, classifier or Classifier())
+    an.classify_all()
+    if images:
+        import gorsel
+        if gorsel.available():
+            an.images = gorsel.fetch_images(odoo, list(an.agg), image_cache, log, should_stop)
+        else:
+            log("  (Pillow kurulu değil, görseller atlandı)")
+    return an
+
+
 def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=1.0,
                latest_only=False, dxf_qty=True, qty_in_name=False, extra_fields=(), clean=False,
-               forced_bom=None, log=print, progress=None, should_stop=None, chatter=False):
+               forced_bom=None, log=print, progress=None, should_stop=None, chatter=False,
+               analysis=None, images=True, image_cache=None, classifier=None):
     """Tek ürün için dışa aktarma. GUI ve komut satırı bunu çağırır.
-    want: {'PDF','DXF','IGS','BOM'} alt kümesi.  Dönüş: özet sözlük."""
+    want: {'PDF','DXF','IGS','BOM'} alt kümesi.  analysis: önceden yapılmış analiz (önizlemeden).
+    Dönüş: özet sözlük."""
     want = set(want)
     folders = [f for f in FOLDERS if f in want]
     if not folders and "BOM" not in want:
@@ -800,24 +766,20 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
         for f in folders:
             shutil.rmtree(os.path.join(outdir, f), ignore_errors=True)
 
-    ex = BomExplorer(odoo, extra_fields, chatter)
-    if forced_bom:
-        ex.bom_of[pid] = forced_bom
-    log("BOM ağacı okunuyor...")
-    ex.load_tree([pid])
-    rows = ex.flatten([pid], qty)
-    log(f"  {len(rows)} satır, {len(ex.products)} benzersiz ürün")
+    an = analysis
+    if an is None or an.qty != qty:
+        an = analyze(odoo, pid, label, qty, extra_fields, chatter, forced_bom, classifier,
+                     images and "BOM" in want, image_cache, log, should_stop)
+    elif images and "BOM" in want and not an.images:
+        import gorsel
+        if gorsel.available():
+            an.images = gorsel.fetch_images(odoo, list(an.agg), image_cache, log, should_stop)
+    ex, rows = an.ex, an.rows
     warnings = []
     cycles = [r for r in rows if r["kind"] == "DÖNGÜ!"]
     if cycles:
         warnings.append(f"{len(cycles)} döngüsel BOM referansı var (Excel'de 'DÖNGÜ!')")
         log("  UYARI: " + warnings[-1])
-
-    log("Dosya alanları okunuyor...")
-    ex.load_attachments()
-    if folders and ex.unknown:
-        log(f"  {sum(len(v) for v in ex.unknown.values())} dosyanın adı yok, içeriğinden türü bulunuyor...")
-        ex.resolve_unknown(log, should_stop)
 
     files, meta = {}, {}
     if folders:
@@ -833,7 +795,8 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     if "BOM" in want:
         xlsx = os.path.join(outdir, f"BOM_{label}.xlsx")
         try:
-            write_excel(xlsx, rows, ex, files, label, meta, downloaded=folders)
+            import excel_rapor
+            excel_rapor.write_bom_excel(xlsx, an, files, meta, folders, images=images)
         except PermissionError:
             raise ExportError(f"Excel yazılamadı, dosya açık olabilir: {xlsx}")
         log(f"Excel: {xlsx}")
@@ -848,7 +811,8 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
             leaf.add(r["pid"])
     asm = {r["pid"] for r in rows if not r["is_leaf"] and r["level"] > 0}
     stats = {"parts_unique": len(leaf), "parts_qty": sum(totals[p] for p in leaf),
-             "assemblies": len(asm), "files": {}}
+             "assemblies": len(asm), "files": {}, "categories": an.category_stats()}
+    n_check = sum(v["kontrol"] for v in stats["categories"].values())
     for f in folders:
         pids = [p for p, v in files.items() if v.get(f)]
         stats["files"][f] = {"count": counts[f], "qty": sum(totals[p] for p in pids)}
@@ -860,10 +824,16 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
         st = stats["files"][f]
         extra = "" if f == "PDF" else f"  (toplam {fmt_qty(st['qty'])} adet)"
         log(f"{f:<13}: {st['count']} dosya{extra}")
+    log("· Kategoriler")
+    for c, v in stats["categories"].items():
+        mark = f"   ⚠ {v['kontrol']} kontrol" if v["kontrol"] else ""
+        log(f"  {c:<20}: {v['cesit']} çeşit, {fmt_qty(v['adet'])} adet{mark}")
     log("─" * 44)
+    if n_check:
+        warnings.append(f"{n_check} parçanın kategorisi tahmin edildi (Excel › Kontrol Edilecekler)")
 
     return {"outdir": outdir, "xlsx": xlsx, "counts": counts, "rows": len(rows),
-            "warnings": warnings, "stats": stats}
+            "warnings": warnings, "stats": stats, "analysis": an}
 
 
 # --------------------------------------------------------------------------- #

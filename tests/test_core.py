@@ -85,6 +85,37 @@ class TestExport(unittest.TestCase):
         self.assertEqual(igs, ["PR-4020.igs"])
         self.assertTrue(os.path.exists(res["xlsx"]))
 
+    def test_categories_in_result(self):
+        res, _ = self.export()
+        cats = res["stats"]["categories"]
+        self.assertEqual(cats["Sac"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
+        self.assertEqual(cats["Boru/Profil"]["cesit"], 2)    # FE- DXF + adsız IGS
+        self.assertEqual(cats["Bağlantı Elemanı"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
+        self.assertEqual(cats["Talaşlı İmalat"]["cesit"], 3)
+
+    def test_excel_sheets_and_links(self):
+        from openpyxl import load_workbook
+        res, _ = self.export(image_cache=os.path.join(self.tmp, "cache"))
+        wb = load_workbook(res["xlsx"])
+        for name in ["Özet", "BOM Listesi", "Sac", "Boru-Profil", "Bağlantı Elemanı",
+                     "Kontrol Edilecekler", "Eksik Dosya"]:
+            self.assertIn(name, wb.sheetnames)
+        ws = wb["BOM Listesi"]
+        self.assertTrue(ws["D2"].hyperlink.target.startswith("https://odoo.test/web#id=1001"))
+        try:
+            import PIL  # noqa
+            self.assertGreater(len(ws._images), 0)
+        except ImportError:
+            pass
+
+    def test_image_cache_reused(self):
+        cache = os.path.join(self.tmp, "cache")
+        self.export(image_cache=cache)
+        self.odoo.calls.clear()
+        self.export(image_cache=cache)
+        full_image_reads = [c for c in self.odoo.calls if "image_128" in c[2] and not c[3]]
+        self.assertEqual(full_image_reads, [])
+
     def test_qty_multiplier(self):
         _, out = self.export(qty=5)
         self.assertIn("PR-3262-stnpsl304-2mm-10adet..DXF", self.files(out, "DXF"))
@@ -95,9 +126,11 @@ class TestExport(unittest.TestCase):
         self.assertEqual([f for f in self.files(out, "PDF") if f.startswith("AS-3050")],
                          ["AS-3050.pdf"])
 
-    def test_bom_only_reads_no_content(self):
+    def test_bom_only_reads_only_nameless_files(self):
+        # Sadece BOM istense de, adı olmayan dosyaların türü (sınıflandırma için) içerikten bulunur.
+        # Örnek veride tek adsız dosya var (PR-4020 IGS); başka dosya içeriği okunmamalı.
         self.export(want={"BOM"})
-        self.assertEqual(self.odoo.content_reads(), 0)
+        self.assertEqual(self.odoo.content_reads(), 1)
 
     def test_one_read_per_file(self):
         res, out = self.export()
