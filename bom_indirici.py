@@ -6,13 +6,14 @@ import base64
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
-import shutil
 import threading
 import tkinter as tk
 import webbrowser
+from collections import OrderedDict
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
@@ -78,7 +79,7 @@ def open_path(path):
 
 def default_export_dir():
     dl = os.path.join(os.path.expanduser("~"), "Downloads")
-    return os.path.join(dl if os.path.isdir(dl) else os.path.expanduser("~"), "Odoo_BOM")
+    return dl if os.path.isdir(dl) else os.path.expanduser("~")
 
 
 DEFAULTS = {
@@ -128,6 +129,219 @@ def connect(cfg):
 
 
 # --------------------------------------------------------------------------- #
+#  Sınıf kuralları penceresi
+# --------------------------------------------------------------------------- #
+class RulesDialog(tk.Toplevel):
+    FIELDS = [("odoo_kategori", "Odoo kategori adında geçen ifadeler (kesin, kontrol notu yok)"),
+              ("tam_kelime", "Tam kelime"),
+              ("kelime_baslangici", "Kelime başlangıcı"),
+              ("regex", "Desen (regex)")]
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Sınıf Kuralları")
+        self.geometry("900x640")
+        self.minsize(760, 560)
+        self.transient(parent)
+        self.grab_set()
+        self.cur = None
+        self._load(siniflandirma.load_rules(rules_path()))
+
+        main = ttk.Frame(self, padding=12)
+        main.pack(fill="both", expand=True)
+        main.columnconfigure(1, weight=1)
+        main.rowconfigure(0, weight=1)
+
+        left = ttk.LabelFrame(main, text=" Sınıflar (öncelik sırası) ", padding=8)
+        left.grid(row=0, column=0, sticky="ns", padx=(0, 10))
+        self.lb = tk.Listbox(left, exportselection=False, width=24, height=14)
+        self.lb.pack(fill="y", expand=True)
+        self.lb.bind("<<ListboxSelect>>", lambda e: self.select())
+        lbb = ttk.Frame(left)
+        lbb.pack(fill="x", pady=(6, 0))
+        for text, cmd in [("Ekle", self.add), ("Sil", self.delete), ("▲", lambda: self.move(-1)),
+                          ("▼", lambda: self.move(1))]:
+            ttk.Button(lbb, text=text, width=5, command=cmd).pack(side="left", padx=1)
+        ttk.Label(left, text="Sac ve Boru/Profil dosyaya göre\natanır, bu listeden önce gelir.",
+                  foreground="#777").pack(anchor="w", pady=(8, 0))
+
+        right = ttk.LabelFrame(main, text=" Seçili sınıf ", padding=8)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(1, weight=1)
+        ttk.Label(right, text="Sınıf adı:").grid(row=0, column=0, sticky="w")
+        self.name_var = tk.StringVar()
+        ttk.Entry(right, textvariable=self.name_var).grid(row=0, column=1, sticky="we", pady=(0, 6))
+        self.texts = {}
+        for i, (key, label) in enumerate(self.FIELDS):
+            ttk.Label(right, text=label + ":").grid(row=1 + 2 * i, column=0, columnspan=2, sticky="w")
+            t = tk.Text(right, height=4, wrap="word", font=("Consolas", 10), undo=True)
+            t.grid(row=2 + 2 * i, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
+            t.bind("<KeyRelease>", lambda e: self.run_test())
+            right.rowconfigure(2 + 2 * i, weight=1)
+            self.texts[key] = t
+        ttk.Label(right, text="Her satıra bir ifade. Harf ve Türkçe karakter farkı gözetilmez.",
+                  foreground="#777").grid(
+            row=10, column=0, columnspan=2, sticky="w")
+
+        gen = ttk.LabelFrame(main, text=" Genel ", padding=8)
+        gen.grid(row=1, column=0, columnspan=2, sticky="we", pady=(10, 0))
+        gen.columnconfigure(1, weight=1)
+        gen.columnconfigure(3, weight=1)
+        ttk.Label(gen, text="Profil DXF önekleri:").grid(row=0, column=0, sticky="w")
+        self.prefix_var = tk.StringVar(value=", ".join(self.data.get("profil_dxf_on_ekleri", ["FE-"])))
+        ttk.Entry(gen, textvariable=self.prefix_var).grid(row=0, column=1, sticky="we", padx=(4, 12))
+        ttk.Label(gen, text="Eşleşme yoksa sınıf:").grid(row=0, column=2, sticky="w")
+        self.default_var = tk.StringVar(value=self.data.get("varsayilan_kategori", "Freze / Tornalık"))
+        ttk.Entry(gen, textvariable=self.default_var).grid(row=0, column=3, sticky="we", padx=4)
+
+        test = ttk.LabelFrame(main, text=" Deneme ", padding=8)
+        test.grid(row=2, column=0, columnspan=2, sticky="we", pady=(10, 0))
+        test.columnconfigure(1, weight=1)
+        test.columnconfigure(3, weight=1)
+        self.t_name, self.t_categ = tk.StringVar(value="Somun M8"), tk.StringVar(value="All / Genel")
+        ttk.Label(test, text="Ürün adı:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(test, textvariable=self.t_name).grid(row=0, column=1, sticky="we", padx=(4, 12))
+        ttk.Label(test, text="Odoo kategorisi:").grid(row=0, column=2, sticky="w")
+        ttk.Entry(test, textvariable=self.t_categ).grid(row=0, column=3, sticky="we", padx=4)
+        self.t_result = tk.StringVar()
+        ttk.Label(test, textvariable=self.t_result, font=("Segoe UI", 10, "bold")).grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        for v in (self.t_name, self.t_categ, self.prefix_var, self.default_var, self.name_var):
+            v.trace_add("write", lambda *a: self.run_test())
+
+        b = ttk.Frame(main)
+        b.grid(row=3, column=0, columnspan=2, sticky="we", pady=(12, 0))
+        ttk.Button(b, text="Varsayılanlara Dön", command=self.reset).pack(side="left")
+        ttk.Button(b, text="Vazgeç", command=self.destroy).pack(side="right")
+        ttk.Button(b, text="Kaydet", command=self.save).pack(side="right", padx=6)
+
+        self.refresh_list(0)
+
+    # ---- veri
+    def _load(self, rules):
+        self.data = json.loads(json.dumps(rules))
+        self.cats = [[name, dict(r)] for name, r in self.data.get("kategoriler", {}).items()]
+
+    @staticmethod
+    def _split(text):
+        out = []
+        for line in text.replace(",", "\n").splitlines():
+            w = line.strip()
+            if w and w not in out:
+                out.append(w)
+        return out
+
+    def store(self):
+        if self.cur is None or self.cur >= len(self.cats):
+            return
+        name = self.name_var.get().strip() or self.cats[self.cur][0]
+        rule = self.cats[self.cur][1]
+        for key, _ in self.FIELDS:
+            raw = self.texts[key].get("1.0", "end")
+            # desenler virgül içerebilir: yalnızca satır bazında ayrılır
+            rule[key] = ([x.strip() for x in raw.splitlines() if x.strip()] if key == "regex"
+                         else self._split(raw))
+        self.cats[self.cur][0] = name
+
+    def rules(self):
+        self.store()
+        out = dict(self.data)
+        out["kategoriler"] = OrderedDict((n, r) for n, r in self.cats)
+        out["profil_dxf_on_ekleri"] = self._split(self.prefix_var.get()) or ["FE-"]
+        out["varsayilan_kategori"] = self.default_var.get().strip() or "Freze / Tornalık"
+        return out
+
+    # ---- liste
+    def refresh_list(self, select=None):
+        self.lb.delete(0, "end")
+        for name, _ in self.cats:
+            self.lb.insert("end", name)
+        if self.cats:
+            i = min(select if select is not None else 0, len(self.cats) - 1)
+            self.lb.selection_set(i)
+            self.cur = None
+            self.select()
+        self.run_test()
+
+    def select(self):
+        sel = self.lb.curselection()
+        if not sel:
+            return
+        self.store()
+        if self.cur is not None and self.cur < len(self.cats):
+            self.lb.delete(self.cur)
+            self.lb.insert(self.cur, self.cats[self.cur][0])
+            self.lb.selection_set(sel[0])
+        self.cur = sel[0]
+        name, rule = self.cats[self.cur]
+        self.name_var.set(name)
+        for key, _ in self.FIELDS:
+            t = self.texts[key]
+            t.delete("1.0", "end")
+            t.insert("1.0", "\n".join(rule.get(key, [])))
+
+    def add(self):
+        self.store()
+        name = simpledialog.askstring("Yeni sınıf", "Sınıf adı:", parent=self)
+        if name and name.strip():
+            self.cats.append([name.strip(), {k: [] for k, _ in self.FIELDS}])
+            self.cur = None
+            self.refresh_list(len(self.cats) - 1)
+
+    def delete(self):
+        if self.cur is None or not self.cats:
+            return
+        if messagebox.askyesno("Sınıf sil", f"'{self.cats[self.cur][0]}' silinsin mi?", parent=self):
+            del self.cats[self.cur]
+            i, self.cur = self.cur, None
+            self.refresh_list(max(i - 1, 0))
+
+    def move(self, step):
+        if self.cur is None:
+            return
+        self.store()
+        i, j = self.cur, self.cur + step
+        if 0 <= j < len(self.cats):
+            self.cats[i], self.cats[j] = self.cats[j], self.cats[i]
+            self.cur = None
+            self.refresh_list(j)
+
+    # ---- deneme / kaydet
+    def run_test(self):
+        try:
+            c = siniflandirma.Classifier(self.rules())
+            r = c.classify(self.t_name.get(), self.t_categ.get())
+            mark = "  ⚠ kontrol" if r["kontrol"] else ""
+            self.t_result.set(f"Sonuç: {r['kategori']}   ({r['kaynak']}: {r['neden']}){mark}")
+        except re.error as e:
+            self.t_result.set(f"Desen hatası: {e}")
+
+    def save(self):
+        rules = self.rules()
+        names = [n for n, _ in self.cats]
+        if len(set(names)) != len(names):
+            messagebox.showerror("Sınıf Kuralları", "Aynı adda iki sınıf var.", parent=self)
+            return
+        try:
+            siniflandirma.Classifier(rules)
+        except re.error as e:
+            messagebox.showerror("Sınıf Kuralları", f"Desen hatası: {e}", parent=self)
+            return
+        with open(rules_path(), "w", encoding="utf-8") as fh:
+            json.dump(rules, fh, ensure_ascii=False, indent=2)
+        self.destroy()
+
+    def reset(self):
+        if messagebox.askyesno("Sınıf Kuralları", "Kurallar varsayılana dönsün mü? (Kaydet ile uygulanır)",
+                               parent=self):
+            self._load(siniflandirma.load_rules(None))
+            self.prefix_var.set(", ".join(self.data.get("profil_dxf_on_ekleri", ["FE-"])))
+            self.default_var.set(self.data.get("varsayilan_kategori", "Freze / Tornalık"))
+            self.cur = None
+            self.refresh_list(0)
+
+
+# --------------------------------------------------------------------------- #
 #  Ayarlar penceresi
 # --------------------------------------------------------------------------- #
 class SettingsDialog(tk.Toplevel):
@@ -170,7 +384,7 @@ class SettingsDialog(tk.Toplevel):
             "Örnek: product.template.x_worksheet_ids")
 
         ttk.Label(f, text="Sınıflandırma kuralları:").grid(row=12, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(f, text="kurallar.json Düzenle", command=self.edit_rules).grid(
+        ttk.Button(f, text="Sınıfları Düzenle", command=lambda: RulesDialog(self)).grid(
             row=12, column=1, sticky="w", pady=(8, 0))
         ttk.Label(f, text="Değişiklikler sonraki işlemde uygulanır.", foreground="#777"
                   ).grid(row=13, column=1, sticky="w")
@@ -188,14 +402,6 @@ class SettingsDialog(tk.Toplevel):
 
     def values(self):
         return {k: v.get().strip() for k, v in self.vars.items()}
-
-    def edit_rules(self):
-        p = rules_path()
-        if not os.path.isfile(p):
-            src = siniflandirma.bundled_rules_path()
-            if os.path.isfile(src):
-                shutil.copyfile(src, p)
-        open_path(p)
 
     def test(self):
         cfg = dict(self.app.cfg, **self.values())

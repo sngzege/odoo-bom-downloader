@@ -142,6 +142,35 @@ def _header_row(ws, values):
         c.alignment = CENTER
 
 
+MANUFACTURED = (SAC, "Boru/Profil")
+
+
+def missing_pdf(parts, default_cat):
+    """Teknik resmi (PDF) olmayan montajlar ve imal edilen parçalar."""
+    out = []
+    for p in parts:
+        cat = p["cls"]["kategori"]
+        if p["files"]["PDF"]:
+            continue
+        if not p["is_leaf"] or cat in MANUFACTURED or cat == default_cat:
+            out.append(p)
+    return sorted(out, key=lambda x: (x["is_leaf"], (x["code"] or x["name"]).lower()))
+
+
+def _missing_sheet(wb, items, projects=False):
+    cols = ["İç Referans", "Ürün Adı", "Tür", "Sınıf", "Toplam Miktar",
+            "Ürün Ağaçları" if projects else "Üst Montaj"]
+    sh = Sheet(wb, "Eksik PDF", cols, [20, 46, 10, 18, 13, 40], False)
+    for p in items:
+        where = p.get("projects_text") if projects else ", ".join(p["parents"])
+        r = sh.row([p["code"], p["name"], "Parça" if p["is_leaf"] else "Montaj", p["cls"]["kategori"],
+                    p["total"], where])
+        sh.link(r, "İç Referans", p["link"], bold=not p["is_leaf"])
+        if not p["is_leaf"]:
+            sh.fill(r, ASM_FILL, ["Tür"])
+    sh.finish()
+
+
 def _plate_summary(ws, items):
     """Özet sayfasına plaka tablosu (yalnızca sac parçalar)."""
     plates = OrderedDict()
@@ -175,10 +204,11 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
         if v["kontrol"]:
             ws.fill(r, CHECK_FILL, ["Kontrol Gereken"])
     _plate_summary(ws, leaves)
+    missing = missing_pdf(parts.values(), an.classifier.default)
     asm = sum(1 for p in parts.values() if not p["is_leaf"]) - 1
     ws.ws.append([])
     for k, v in [("Ürün", f"{an.label}  {an.agg[an.pid]['r']['name']}"),
-                 ("Miktar", an.qty), ("Alt Montaj", max(asm, 0)),
+                 ("Miktar", an.qty), ("Alt Montaj", max(asm, 0)), ("Eksik PDF", len(missing)),
                  ("Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")),
                  ("Sürüm", __version__)]:
         ws.row([k, v])
@@ -219,15 +249,7 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
 
     _check_sheet(wb, [p for p in leaves if p["cls"]["kontrol"]], images)
 
-    ek = Sheet(wb, "Eksik Dosya", ["İç Referans", "Ürün Adı", "Sınıf", "Toplam Miktar", "Eksik", "Üst Montaj"],
-               [20, 46, 18, 13, 18, 40], False)
-    for p in leaves:
-        cat = p["cls"]["kategori"]
-        # Teknik resim yalnızca imal edilen parçalar için aranır.
-        if cat in (SAC, "Boru/Profil", an.classifier.default) and not p["files"]["PDF"]:
-            r = ek.row([p["code"], p["name"], cat, p["total"], "PDF (teknik resim)", ", ".join(p["parents"])])
-            ek.link(r, "İç Referans", p["link"])
-    ek.finish()
+    _missing_sheet(wb, missing)
     _save(wb, path)
     return path
 
@@ -286,9 +308,12 @@ def _check_sheet(wb, items, images, projects=False):
 #  Toplu liste
 # --------------------------------------------------------------------------- #
 def write_combined_excel(path, analyses, images=True):
-    merged = OrderedDict()
+    merged, all_parts = OrderedDict(), OrderedDict()
     for an in analyses:
         for pid, p in build_parts(an).items():
+            a = all_parts.setdefault(pid, dict(p, total=0.0, per_project=OrderedDict()))
+            a["total"] += p["total"]
+            a["per_project"][an.label] = a["per_project"].get(an.label, 0) + p["total"]
             if not p["is_leaf"]:
                 continue
             m = merged.get(pid)
@@ -298,7 +323,7 @@ def write_combined_excel(path, analyses, images=True):
             m["per_project"][an.label] = m["per_project"].get(an.label, 0) + p["total"]
             if not m["image"] and p["image"]:
                 m["image"] = p["image"]
-    for m in merged.values():
+    for m in list(merged.values()) + list(all_parts.values()):
         m["projects_text"] = ", ".join(f"{k}: {fmt_qty(v)}" for k, v in m["per_project"].items())
 
     wb = Workbook()
@@ -331,5 +356,7 @@ def write_combined_excel(path, analyses, images=True):
         if sel:
             _category_sheet(wb, cat, sel, images, projects=True)
     _check_sheet(wb, [m for m in items if m["cls"]["kontrol"]], images, projects=True)
+    default = analyses[0].classifier.default if analyses else ""
+    _missing_sheet(wb, missing_pdf(all_parts.values(), default), projects=True)
     _save(wb, path)
     return path

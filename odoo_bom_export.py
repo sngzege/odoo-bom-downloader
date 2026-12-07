@@ -839,6 +839,12 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     for c, v in stats["categories"].items():
         mark = f"   ⚠ {v['kontrol']} kontrol" if v["kontrol"] else ""
         log(f"  {c:<20}: {v['cesit']} çeşit, {fmt_qty(v['adet'])} adet{mark}")
+    n_missing = sum(1 for p, ag in an.agg.items() if not an.file_names(p).get("PDF")
+                    and (not ag["r"]["is_leaf"] or an.cls[p]["kategori"] in ("Sac", "Boru/Profil",
+                                                                            an.classifier.default)))
+    stats["missing_pdf"] = n_missing
+    if n_missing:
+        log(f"Eksik PDF    : {n_missing} (Excel: Eksik PDF)")
     log("─" * 44)
     if n_check:
         warnings.append(f"Kontrol gereken sınıflandırma: {n_check} (Excel: Kontrol Gereken)")

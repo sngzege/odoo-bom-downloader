@@ -1,6 +1,9 @@
 # Değişiklikler
 
 ## 0.2.0
+- Sınıf kuralları düzenleme penceresi
+- Eksik PDF sayfası: montajlar ve imal parçaları
+- Varsayılan kayıt konumu: İndirilenler\<iç referans>
 - Plaka (malzeme-kalınlık) ayrıştırma: Excel sütunları, plaka özeti, önizleme filtresi, DXF alt klasörleri
 - Varsayılan sınıf adı: Freze / Tornalık
 - Sayısal sütunlar ortalı

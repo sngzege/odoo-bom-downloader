@@ -110,7 +110,7 @@ class TestExport(unittest.TestCase):
         res, _ = self.export(image_cache=os.path.join(self.tmp, "cache"))
         wb = load_workbook(res["xlsx"])
         for name in ["Özet", "BOM Listesi", "Sac", "Boru-Profil", "Bağlantı Elemanı",
-                     "Kontrol Gereken", "Eksik Dosya"]:
+                     "Kontrol Gereken", "Eksik PDF"]:
             self.assertIn(name, wb.sheetnames)
         sac = wb["Sac"]
         hdr = [c.value for c in sac[1]]
@@ -126,6 +126,21 @@ class TestExport(unittest.TestCase):
             self.assertGreater(len(ws._images), 0)
         except ImportError:
             pass
+
+    def test_missing_pdf_sheet(self):
+        from openpyxl import load_workbook
+        t = next(t for t in self.odoo.T["product.template"] if t["default_code"] == "AS-3050")
+        t["worksheet"] = t["worksheet_file_name"] = False            # montajın PDF'i yok
+        next(p for p in self.odoo.T["product.product"] if p["id"] == 2)["worksheet_other"] = False
+        res, _ = self.export(want={"BOM"})
+        ws = load_workbook(res["xlsx"])["Eksik PDF"]
+        rows = [(r[0], r[2]) for r in ws.iter_rows(min_row=2, values_only=True)]
+        self.assertEqual(rows[0], ("AS-3050", "Montaj"))              # montajlar önce
+        codes = [r[0] for r in rows]
+        self.assertIn("PR-5002", codes)                               # freze/tornalık, PDF yok
+        self.assertIn("PR-6001", codes)                               # sac, PDF yok
+        self.assertNotIn("BE-0101", codes)                            # bağlantı elemanı aranmaz
+        self.assertEqual(res["stats"]["missing_pdf"], len(rows))
 
     def test_image_cache_reused(self):
         cache = os.path.join(self.tmp, "cache")

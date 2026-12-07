@@ -8,7 +8,7 @@ Odoo 15 ürün ağaçlarını (BOM) alt montajlarıyla birlikte açar; PDF, DXF 
 - Önizleme: ürün ağacı ve parça listesi, sınıf, kontrol notu, Odoo bağlantısı
 - Parça sınıflandırma: Sac, Boru/Profil, Bağlantı Elemanı, Sarf Malzeme, Elektrik/Elektronik, Freze / Tornalık
 - Önizlemede sınıf, plaka ve metin filtresi
-- Excel: hiyerarşik BOM, sınıf sayfaları, plaka (malzeme-kalınlık) özeti, kontrol listesi, eksik teknik resim listesi, ürün bağlantıları
+- Excel: hiyerarşik BOM, sınıf sayfaları, plaka (malzeme-kalınlık) özeti, kontrol listesi, eksik PDF listesi (parça ve montaj), ürün bağlantıları
 - DXF dosyalarını plaka alt klasörlerine ayırma
 - Toplu liste: birden fazla ürün ağacının birleşik parça listesi
 - İsteğe bağlı ürün görselleri (liste, önizleme, Excel); görsele tıklama: büyük görsel, Ctrl + tekerlek: görsel boyutu
@@ -45,7 +45,7 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
 ## Çıktı
 
 ```
-<kayıt konumu>\
+<kayıt konumu>\            (varsayılan: İndirilenler)
 ├── Toplu_Liste_<tarih>.xlsx
 └── <iç referans>\
     ├── BOM_<iç referans>.xlsx
@@ -76,7 +76,7 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
 | Sac | Plaka, malzeme, kalınlık; plakaya göre sıralı |
 | Boru-Profil, ... | Sınıf bazında toplam miktarlar |
 | Kontrol Gereken | Sınıfı ad eşleşmesiyle belirlenen parçalar |
-| Eksik Dosya | Teknik resmi olmayan imal parçaları |
+| Eksik PDF | PDF'i olmayan montajlar ve imal parçaları (Sac, Boru/Profil, Freze / Tornalık) |
 
 ## Sınıflandırma
 
@@ -89,7 +89,7 @@ Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anaht
 5. Ad eşleşmesi (kontrol notu eklenir)
 6. Freze / Tornalık (kontrol notu eklenir)
 
-Elektrik/Elektronik yalnızca Odoo kategorisinden atanır. Kurallar `kurallar.json` dosyasındadır; Ayarlar > kurallar.json Düzenle ile `%APPDATA%\OdooBomIndirici\kurallar.json` kopyası düzenlenir.
+Elektrik/Elektronik yalnızca Odoo kategorisinden atanır. Kurallar Ayarlar > Sınıfları Düzenle penceresinden düzenlenir: sınıf ekleme/silme, öncelik sırası, Odoo kategori ifadeleri, kelime listeleri, desenler ve deneme alanı. Kayıt: `%APPDATA%\OdooBomIndirici\kurallar.json`.
 
 ## Dosya kaynakları
 
