@@ -1,0 +1,36 @@
+{
+  "_aciklama": "Parça sınıflandırma kuralları. Kelimeler büyük/küçük harf ve Türkçe karakter farkı gözetmeden aranır. 'tam_kelime': sadece kelimenin kendisi (pul, pim). 'kelime_baslangici': kelime bu ifadeyle başlıyorsa (civata -> civatalar). 'regex': ileri seviye desenler. 'odoo_kategori': Odoo ürün kategorisinin tam adında geçen ifadeler; bunlar tahmin sayılmaz, ⚠ işareti konmaz.",
+
+  "profil_dxf_on_ekleri": ["FE-"],
+
+  "kategoriler": {
+    "Bağlantı Elemanı": {
+      "odoo_kategori": ["bağlantı", "baglanti", "hırdavat", "civata", "cıvata"],
+      "tam_kelime": ["pul", "pim", "bilya"],
+      "kelime_baslangici": ["civata", "cıvata", "somun", "vida", "rondela", "perçin", "percin",
+                            "rulman", "setskur", "saplama", "dübel", "segman", "gijon", "kopilya",
+                            "insert", "rivet", "bolt", "nut", "screw", "washer", "bearing"],
+      "regex": ["(?<![a-z0-9\\-_/.])m\\d{1,2}(?:[.,]\\d)?(?:\\s*[x×*]\\s*\\d+(?:[.,]\\d+)?)?(?![a-z0-9])",
+                "\\b(?:din|iso)\\s?-?\\d{2,5}\\b"]
+    },
+    "Sarf Malzeme": {
+      "odoo_kategori": ["sarf"],
+      "tam_kelime": [],
+      "kelime_baslangici": ["fitil", "epdm", "kauçuk", "kaucuk", "conta", "şerit", "serit", "sünger",
+                            "sunger", "bant", "silikon", "keçe", "kece", "fırça", "firca", "izolasyon",
+                            "yapıştırıcı", "yapistirici", "köpük", "kopuk", "mastik", "folyo", "kelepçe"],
+      "regex": []
+    },
+    "Elektrik/Elektronik": {
+      "odoo_kategori": ["elektrik", "elektronik"],
+      "tam_kelime": ["led", "lcd", "psu", "pc"],
+      "kelime_baslangici": ["kablo", "ekran", "monitör", "monitor", "adaptör", "adaptor", "trafo",
+                            "konnektör", "konnektor", "sensör", "sensor", "anten", "router", "modem",
+                            "sigorta", "röle", "role", "priz", "fiş", "anahtar", "buton", "fan",
+                            "sürücü", "surucu", "aydınlatma", "aydinlatma"],
+      "regex": ["güç\\s+kaynağ", "guc\\s+kaynag", "power\\s+supply"]
+    }
+  },
+
+  "varsayilan_kategori": "Talaşlı İmalat"
+}
