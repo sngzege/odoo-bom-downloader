@@ -22,6 +22,7 @@ from tkinter.scrolledtext import ScrolledText
 import io
 
 import gorsel
+import guncelleme
 import odoo_bom_export as core
 import siniflandirma
 
@@ -391,9 +392,12 @@ class SettingsDialog(tk.Toplevel):
         if not keyring:
             ttk.Label(f, text="Şifre / API anahtarı yerel ayar dosyasında saklanır.",
                       foreground="#a60").grid(row=14, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Separator(f).grid(row=16, column=0, columnspan=2, sticky="we", pady=(12, 8))
+        ttk.Label(f, text=f"Sürüm: {core.__version__}").grid(row=17, column=0, sticky="w")
+        ttk.Button(f, text="Güncelle", command=lambda: app.check_update(self)).grid(row=17, column=1, sticky="w")
 
         b = ttk.Frame(f)
-        b.grid(row=15, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        b.grid(row=18, column=0, columnspan=2, sticky="e", pady=(14, 0))
         self.test_btn = ttk.Button(b, text="Bağlantıyı Test Et", command=self.test)
         self.test_btn.pack(side="left", padx=4)
         ttk.Button(b, text="Kaydet", command=self.save).pack(side="left", padx=4)
@@ -1128,6 +1132,82 @@ class App:
             put(("large", (pid, base64.b64decode(data) if data else None, callback)))
         self.run_bg(work, "Görsel yükleniyor...")
 
+    # ------------------------------------------------------------------ güncelleme
+    def check_update(self, parent=None):
+        parent = parent or self.root
+        repo = self.cfg.get("update_repo") or guncelleme.REPO
+
+        def work():
+            try:
+                self.q.put(("update_info", (guncelleme.latest_release(repo), None, parent)))
+            except guncelleme.UpdateError as e:
+                self.q.put(("update_info", (None, str(e), parent)))
+        threading.Thread(target=work, daemon=True).start()
+        self.status.set("Güncelleme kontrol ediliyor...")
+
+    def on_update_info(self, info, err, parent):
+        self.status.set("Hazır.")
+        if err:
+            messagebox.showerror("Güncelleme", err, parent=parent)
+            return
+        if not guncelleme.is_newer(info["version"], core.__version__):
+            messagebox.showinfo("Güncelleme", f"Güncel sürüm kullanılıyor ({core.__version__}).", parent=parent)
+            return
+        notes = info["notes"][:800] + ("..." if len(info["notes"]) > 800 else "")
+        if not messagebox.askyesno("Güncelleme",
+                                   f"Yeni sürüm: {info['version']}  (kurulu: {core.__version__})\n\n"
+                                   f"{notes}\n\nİndirilip kurulsun mu? Program kapanıp yeniden açılır.",
+                                   parent=parent):
+            return
+        if not guncelleme.is_installed():
+            messagebox.showinfo("Güncelleme", "Program kaynak koddan çalışıyor; güncelleme: git pull.",
+                                parent=parent)
+            return
+        if self.busy():
+            messagebox.showinfo("Güncelleme", "Devam eden işlem bitince tekrar deneyin.", parent=parent)
+            return
+        self.start_update_download(info, parent)
+
+    def start_update_download(self, info, parent):
+        win = tk.Toplevel(parent)
+        win.title("Güncelleme")
+        win.resizable(False, False)
+        win.transient(parent)
+        win.grab_set()
+        frm = ttk.Frame(win, padding=14)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text=f"{info['asset_name']} indiriliyor...").pack(anchor="w")
+        bar = ttk.Progressbar(frm, mode="determinate", length=360, maximum=max(info["size"], 1))
+        bar.pack(fill="x", pady=8)
+        stop = threading.Event()
+        ttk.Button(frm, text="İptal", command=stop.set).pack(anchor="e")
+        self._update_ui = (win, bar)
+
+        def work():
+            try:
+                path = guncelleme.download(info["asset_url"], info["asset_name"],
+                                           progress=lambda d, t: self.q.put(("update_progress", (d, t))),
+                                           should_stop=stop.is_set)
+                self.q.put(("update_ready", (path, None)))
+            except guncelleme.UpdateError as e:
+                self.q.put(("update_ready", (None, str(e))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_ready(self, path, err):
+        win, _ = getattr(self, "_update_ui", (None, None))
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        if err:
+            messagebox.showerror("Güncelleme", err)
+            return
+        try:
+            guncelleme.run_installer(path)
+        except OSError as e:
+            messagebox.showerror("Güncelleme", f"Kurulum başlatılamadı: {e}")
+            return
+        self.remember_choices()
+        self.root.destroy()
+
     def edit_qty(self):
         iid = self.selected(single=True)
         if not iid:
@@ -1306,6 +1386,15 @@ class App:
                     title, question, ev, box = data
                     box["answer"] = messagebox.askyesno(title, question, icon="warning")
                     ev.set()
+                elif kind == "update_info":
+                    self.on_update_info(*data)
+                elif kind == "update_progress":
+                    d, t = data
+                    _, bar = getattr(self, "_update_ui", (None, None))
+                    if bar is not None and bar.winfo_exists():
+                        bar.config(maximum=max(t, 1), value=d)
+                elif kind == "update_ready":
+                    self.on_update_ready(*data)
                 elif kind == "large":
                     pid, raw, cb = data
                     if raw:
@@ -1335,7 +1424,10 @@ class App:
                     self.set_running(False)
         except queue.Empty:
             pass
-        self.root.after(100, self.poll)
+        try:
+            self.root.after(100, self.poll)
+        except tk.TclError:      # pencere kapandı (güncelleme)
+            pass
 
     def finish(self, d):
         self.last_outdir = d["base"] if len(d["results"]) != 1 else d["results"][0][1]["outdir"]

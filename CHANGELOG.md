@@ -1,6 +1,8 @@
 # Değişiklikler
 
 ## 0.2.0
+- Kurulum dosyası (Inno Setup), GitHub Actions ile otomatik sürüm yayınlama
+- Ayarlar > Güncelle: uygulama içinden güncelleme
 - Sınıf kuralları düzenleme penceresi
 - Eksik PDF sayfası: montajlar ve imal parçaları
 - Varsayılan kayıt konumu: İndirilenler\<iç referans>

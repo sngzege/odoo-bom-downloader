@@ -15,13 +15,29 @@ Odoo 15 ürün ağaçlarını (BOM) alt montajlarıyla birlikte açar; PDF, DXF 
 
 ## Kurulum
 
-Windows, Python 3.10+:
+[Releases](https://github.com/sngzege/odoo-bom-downloader/releases) sayfasından `BOM_Indirici_Setup_<sürüm>.exe` indirilip çalıştırılır. Yönetici yetkisi gerekmez; kurulum konumu `%LOCALAPPDATA%\Programs\BOM Indirici`, Başlat menüsü ve isteğe bağlı masaüstü kısayolu oluşturulur.
+
+## Güncelleme
+
+Ayarlar > Güncelle: son sürümü kontrol eder, yeni sürüm varsa kurulum dosyasını indirir, sessiz kurulum yapar ve programı yeniden açar. Ayarlar korunur.
+
+## Sürüm yayınlama
+
+1. `odoo_bom_export.py` içinde `__version__` artırılır, `CHANGELOG.md` güncellenir.
+2. Değişiklik `main` dalına alınır.
+3. `Release` iş akışı (GitHub Actions) testleri çalıştırır, kurulum dosyasını derler, `v<sürüm>` sürümünü yayımlar. Sürüm zaten varsa derleme atlanır.
+
+Güncelleme kontrolü GitHub API'sini kimlik doğrulamasız kullanır; repo herkese açık olmalıdır.
+
+## Yerel derleme
+
+Windows, Python 3.10+, isteğe bağlı Inno Setup 6:
 
 ```
 build_exe.bat
 ```
 
-Çıktı: `dist\BOM_Indirici.exe`. Hedef bilgisayarda Python gerekmez.
+Çıktı: `dist\BOM_Indirici\` ve Inno Setup kuruluysa `dist\BOM_Indirici_Setup_<sürüm>.exe`.
 
 Geliştirme ortamında çalıştırma:
 

@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bağımlılıklar
+        run: python -m pip install openpyxl pillow keyring pyinstaller pytest
+
+      - name: Test
+        run: python -m pytest -q tests
+
+      - name: Sürüm
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = python -c "import odoo_bom_export as m; print(m.__version__)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          gh release view "v$v" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT } else { "exists=false" >> $env:GITHUB_OUTPUT }
+          exit 0
+
+      - name: PyInstaller
+        if: steps.ver.outputs.exists == 'false'
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name BOM_Indirici --add-data "kurallar.json;." --collect-submodules keyring bom_indirici.py
+
+      - name: Inno Setup
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" installer\BOM_Indirici.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Release
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          gh release create "v$v" "dist\BOM_Indirici_Setup_$v.exe" --repo "${{ github.repository }}" `
+            --target "${{ github.sha }}" --title "v$v" --generate-notes
