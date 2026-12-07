@@ -123,7 +123,7 @@ def open_folder(path):
 
 def connect(cfg):
     if not cfg.get("url") or not cfg.get("user") or not cfg.get("key"):
-        raise core.ExportError("Bağlantı ayarları eksik (Ayarlar: Odoo adresi, kullanıcı, API anahtarı).")
+        raise core.ExportError("Bağlantı ayarları eksik (Ayarlar: Odoo adresi, kullanıcı, şifre / API anahtarı).")
     return core.Odoo(cfg["url"], cfg.get("db"), cfg["user"], cfg["key"], "tr_TR")
 
 
@@ -157,12 +157,12 @@ class SettingsDialog(tk.Toplevel):
         row(0, "Odoo adresi:", "url", "Örnek: odoo.firma.com")
         row(2, "Veritabanı:", "db", "Boş: otomatik")
         row(4, "Kullanıcı (e-posta):", "user")
-        self.key_entry = row(6, "API anahtarı:", "key", show="•")
+        self.key_entry = row(6, "Şifre / API anahtarı:", "key", show="•")
         self.show_key = tk.BooleanVar(value=False)
         ttk.Checkbutton(f, text="Göster", variable=self.show_key,
                         command=lambda: self.key_entry.config(show="" if self.show_key.get() else "•")
                         ).grid(row=7, column=1, sticky="w")
-        ttk.Label(f, text="Odoo: Tercihlerim > Hesap Güvenliği > Yeni API Anahtarı",
+        ttk.Label(f, text="Odoo giriş şifresi veya API anahtarı (iki adımlı doğrulama açıksa API anahtarı)",
                   foreground="#777", wraplength=330).grid(row=8, column=1, sticky="w")
 
         ttk.Separator(f).grid(row=9, column=0, columnspan=2, sticky="we", pady=10)
@@ -175,7 +175,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(f, text="Değişiklikler sonraki işlemde uygulanır.", foreground="#777"
                   ).grid(row=13, column=1, sticky="w")
         if not keyring:
-            ttk.Label(f, text="API anahtarı yerel ayar dosyasında saklanır.",
+            ttk.Label(f, text="Şifre / API anahtarı yerel ayar dosyasında saklanır.",
                       foreground="#a60").grid(row=14, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         b = ttk.Frame(f)

@@ -35,10 +35,10 @@ python bom_indirici.py
 | Odoo adresi | `odoo.firma.com` |
 | Veritabanı | Boş bırakılırsa otomatik |
 | Kullanıcı | Odoo giriş e-postası |
-| API anahtarı | Tercihlerim > Hesap Güvenliği > Yeni API Anahtarı (geliştirici modu) |
+| Şifre / API anahtarı | Odoo giriş şifresi. İki adımlı doğrulama açıksa API anahtarı: geliştirici modu (`/web?debug=1`) > Tercihlerim > Hesap Güvenliği > Yeni API Anahtarı |
 | Ek alan | Dosyalar özel many2many alanındaysa: `product.template.<alan>` |
 
-Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde tutulur.
+Ayarlar `%APPDATA%\OdooBomIndirici\ayarlar.json` dosyasında, şifre / API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde tutulur.
 
 ## Çıktı
 

@@ -76,7 +76,7 @@ class Odoo:
         except Exception as e:  # ağ, DNS, SSL...
             raise ExportError(f"Odoo'ya bağlanılamadı ({self.url}): {e}")
         if not self.uid:
-            raise ExportError("Odoo girişi başarısız: kullanıcı adı / API anahtarı / veritabanı yanlış.")
+            raise ExportError("Odoo girişi başarısız: kullanıcı, şifre / API anahtarı veya veritabanı hatalı.")
         self.models = xmlrpc.client.ServerProxy(f"{self.url}/xmlrpc/2/object", allow_none=True)
 
     def call(self, model, method, *args, **kw):
@@ -837,7 +837,7 @@ def main(argv=None, odoo=None):
     ap.add_argument("--url", default=os.getenv("ODOO_URL"))
     ap.add_argument("--db", default=os.getenv("ODOO_DB"))
     ap.add_argument("--user", default=os.getenv("ODOO_USER"))
-    ap.add_argument("--key", default=os.getenv("ODOO_KEY"), help="API anahtarı veya şifre")
+    ap.add_argument("--key", default=os.getenv("ODOO_KEY"), help="Şifre veya API anahtarı")
     ap.add_argument("--lang", default="tr_TR")
     ap.add_argument("--urun", action="append", default=[], help="Üst ürün iç referansı (tekrarlanabilir)")
     ap.add_argument("--bom-id", action="append", type=int, default=[], help="Üst BOM id (tekrarlanabilir)")
@@ -861,7 +861,7 @@ def main(argv=None, odoo=None):
         missing = [n for n in ("url", "db", "user") if not getattr(a, n)]
         if missing:
             ap.error("Eksik bağlantı bilgisi: " + ", ".join(missing) + " (argüman veya ODOO_* ortam değişkeni)")
-        key = a.key or getpass.getpass("Odoo API anahtarı / şifre: ")
+        key = a.key or getpass.getpass("Odoo şifresi / API anahtarı: ")
         odoo = Odoo(a.url, a.db, a.user, key, a.lang)
 
     if a.kesif:
