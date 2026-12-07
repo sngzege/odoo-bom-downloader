@@ -29,6 +29,8 @@ Bağlantı bilgileri ortam değişkenlerinden ya da argümanlardan okunur:
 Gereksinim:  pip install openpyxl
 """
 
+__version__ = "0.2.0-dev"
+
 import argparse
 import base64
 import getpass

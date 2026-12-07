@@ -57,6 +57,12 @@ Aynı montaj tekrar indirilirse eski PDF/DXF/IGS klasörlerinin silinip yenilenm
 Kabul edilen Odoo linkleri: ürün (`product.template` / `product.product`) ve BOM (`mrp.bom`) form sayfaları.
 BOM linki verilirse tam o BOM kullanılır (ürünün birden çok BOM'u varsa işe yarar).
 
+## Testler
+```bash
+pip install pytest openpyxl pillow
+python -m pytest tests
+```
+
 ## Komut satırı (isteğe bağlı)
 ```bash
 python odoo_bom_export.py --kesif Dt00027            # dosyaların Odoo'da nerede durduğunu gösterir

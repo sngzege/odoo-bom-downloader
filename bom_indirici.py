@@ -20,7 +20,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import odoo_bom_export as core
 
-APP_NAME = "Odoo BOM & Teknik Dosya İndirici"
+APP_NAME = f"Odoo BOM & Teknik Dosya İndirici  v{core.__version__}"
 KEYRING_SERVICE = "OdooBomIndirici"
 socket.setdefaulttimeout(60)
 
