@@ -77,11 +77,12 @@ class TestOtherGuesses(unittest.TestCase):
             r = cls(n)
             self.assertEqual((r["kategori"], r["kontrol"]), (SARF, True), n)
 
-    def test_electronics(self):
-        for n in ['74" LCD Ekran', "Güç Kaynağı 24V 10A", "Enerji Kablosu 3x1.5", "LED Bar 50cm",
-                  "Fan 120mm 24V", "Konnektör M12 4 Pin"]:
-            r = cls(n)
-            self.assertEqual((r["kategori"], r["kontrol"]), (ELK, True), n)
+    def test_electronics_only_from_odoo_category(self):
+        # adından elektrik tahmini yapılmaz ('Led Montaj Askısı' sac olabilir)
+        for n in ["Led Montaj Askısı", '74" LCD Ekran', "Güç Kaynağı 24V 10A", "Fan Kapağı"]:
+            self.assertNotEqual(cls(n)["kategori"], ELK, n)
+        r = cls("Herhangi", "All / Elektrik Malzemeleri")
+        self.assertEqual((r["kategori"], r["kontrol"]), (ELK, False))
 
     def test_default_machined(self):
         r = cls("Mil Ø20 Tornalı")
@@ -92,7 +93,7 @@ class TestOtherGuesses(unittest.TestCase):
         self.assertIn("somun", cls("Somun M8")["neden"].lower())
 
     def test_keyword_beats_metric(self):
-        self.assertEqual(cls("Konnektör M12 4 Pin")["kategori"], ELK)
+        self.assertEqual(cls("EPDM Kauçuk Ayak M8")["kategori"], SARF)   # kelime > metrik desen
         self.assertEqual(cls("Gömme Başlı M6x16")["kategori"], BE)
 
 if __name__ == "__main__":

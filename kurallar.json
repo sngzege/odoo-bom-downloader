@@ -22,13 +22,11 @@
       "regex": []
     },
     "Elektrik/Elektronik": {
+      "_not": "Sadece Odoo kategorisinden. Adına bakılmaz: 'Led Montaj Askısı' gibi sac parçalar yanlış gruplanmasın.",
       "odoo_kategori": ["elektrik", "elektronik"],
-      "tam_kelime": ["led", "lcd", "psu", "pc"],
-      "kelime_baslangici": ["kablo", "ekran", "monitör", "monitor", "adaptör", "adaptor", "trafo",
-                            "konnektör", "konnektor", "sensör", "sensor", "anten", "router", "modem",
-                            "sigorta", "röle", "role", "priz", "fiş", "anahtar", "buton", "fan",
-                            "sürücü", "surucu", "aydınlatma", "aydinlatma"],
-      "regex": ["güç\\s+kaynağ", "guc\\s+kaynag", "power\\s+supply"]
+      "tam_kelime": [],
+      "kelime_baslangici": [],
+      "regex": []
     }
   },
 

@@ -91,7 +91,8 @@ class TestExport(unittest.TestCase):
         self.assertEqual(cats["Sac"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
         self.assertEqual(cats["Boru/Profil"]["cesit"], 2)    # FE- DXF + adsız IGS
         self.assertEqual(cats["Bağlantı Elemanı"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
-        self.assertEqual(cats["Talaşlı İmalat"]["cesit"], 3)
+        self.assertEqual(cats["Talaşlı İmalat"]["cesit"], 4)      # LCD ekran Odoo'da etiketsiz -> tahmin
+        self.assertNotIn("Elektrik/Elektronik", cats)
 
     def test_excel_sheets_and_links(self):
         from openpyxl import load_workbook
