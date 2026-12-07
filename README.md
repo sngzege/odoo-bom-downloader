@@ -9,7 +9,7 @@ Odoo 15 ürün ağaçlarını (BOM) alt montajlarıyla birlikte açar; PDF, DXF 
 - Parça sınıflandırma: Sac, Boru/Profil, Bağlantı Elemanı, Sarf Malzeme, Elektrik/Elektronik, Talaşlı İmalat
 - Excel: hiyerarşik BOM, sınıf sayfaları, kontrol listesi, eksik teknik resim listesi, ürün bağlantıları
 - Toplu liste: birden fazla ürün ağacının birleşik parça listesi
-- İsteğe bağlı ürün görselleri (liste, önizleme, Excel)
+- İsteğe bağlı ürün görselleri (liste, önizleme, Excel); görsele tıklama: büyük görsel, Ctrl + tekerlek: görsel boyutu
 
 ## Kurulum
 

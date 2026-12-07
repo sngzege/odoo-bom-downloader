@@ -24,16 +24,32 @@ DXF = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n"
 IGS = b"IGES sahte".ljust(72) + b"S      1\n"
 
 
-def make_image(color, fmt="PNG"):
+def make_image(variant=0, size=128, fmt="PNG"):
+    """Sac parça benzeri gri çizim."""
     if Image is None:
         return None
+    from PIL import ImageDraw
+    im = Image.new("RGB", (size, size), (248, 248, 248))
+    d = ImageDraw.Draw(im)
+    m, k = size // 8, size / 128
+    w = size - 2 * m
+    h = int(w * (0.55 if variant % 2 else 0.8))
+    top = (size - h) // 2
+    d.rectangle([m, top, m + w, top + h], fill=(176, 182, 190), outline=(90, 96, 104), width=max(1, int(2 * k)))
+    if variant % 2 == 0:
+        d.rectangle([m + w // 3, top + h // 3, m + 2 * w // 3, top + 2 * h // 3], fill=(248, 248, 248),
+                    outline=(90, 96, 104), width=max(1, int(k)))
+    r = max(2, int(5 * k))
+    for cx in (m + 3 * r, m + w - 3 * r):
+        for cy in (top + 3 * r, top + h - 3 * r):
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(248, 248, 248), outline=(90, 96, 104))
     buf = io.BytesIO()
-    Image.new("RGB", (128, 128), color).save(buf, fmt)
+    im.save(buf, fmt)
     return b64(buf.getvalue())
 
 
 BIN_T = ["worksheet", "x_studio_dxf_dosyas", "x_studio_dxf_files", "x_studio_step_dosyas",
-         "image_1920", "image_128", "x_studio_field_dODdZ"]
+         "image_1920", "image_1024", "image_128", "x_studio_field_dODdZ"]
 CHAR_T = ["worksheet_file_name", "x_studio_dxf_files_filename", "default_code", "name"]
 TF = {n: {"type": "binary", "string": n} for n in BIN_T}
 TF.update({n: {"type": "char", "string": n} for n in CHAR_T})
@@ -55,7 +71,7 @@ class Data:
         self.T = {"product.product": [], "product.template": [], "mrp.bom": [],
                   "mrp.bom.line": [], "ir.attachment": []}
 
-    def prod(self, pid, code, name, categ=4, uom="Adet", variant=None, image=None, **tmpl_fields):
+    def prod(self, pid, code, name, categ=4, uom="Adet", variant=None, image=None, big=None, **tmpl_fields):
         tid = 1000 + pid
         p = dict(id=pid, default_code=code, name=name, product_tmpl_id=[tid, name],
                  uom_id=[1, uom], categ_id=[categ, CATEG[categ]],
@@ -66,7 +82,8 @@ class Data:
         t = dict(id=tid, name=name, default_code=code, worksheet=False, worksheet_file_name=False,
                  x_studio_dxf_dosyas=False, x_studio_dxf_files=False,
                  x_studio_dxf_files_filename=False, x_studio_step_dosyas=False,
-                 image_1920=image or False, image_128=image or False, x_studio_field_dODdZ=False)
+                 image_1920=big or image or False, image_1024=big or image or False,
+                 image_128=image or False, x_studio_field_dODdZ=False)
         t.update(tmpl_fields)
         self.T["product.product"].append(p)
         self.T["product.template"].append(t)
@@ -87,13 +104,14 @@ def durak_data():
     d = Data()
     pdf = lambda name: dict(worksheet=b64(PDF), worksheet_file_name=name)
     dxf = lambda name: dict(x_studio_dxf_files=b64(DXF), x_studio_dxf_files_filename=name)
-    red, blue = make_image((200, 30, 30)), make_image((30, 30, 200), "JPEG")
+    img_a, img_b = make_image(0), make_image(1, fmt="JPEG")
+    big_a = make_image(0, 512)
 
-    d.prod(1, "AS-0001", "Örnek Durak Komple", image=red, **pdf("AS-0001.pdf"))
-    d.prod(2, "AS-3050", 'Örnek Durak 74" Dijital Ünite Modülü', image=blue,
+    d.prod(1, "AS-0001", "Örnek Durak Komple", image=img_a, big=big_a, **pdf("AS-0001.pdf"))
+    d.prod(2, "AS-3050", 'Örnek Durak 74" Dijital Ünite Modülü', image=img_b,
            variant=dict(worksheet_other=b64(PDF)),               # şablonla aynı, adsız kopya
            **pdf("AS-3050.pdf"))
-    d.prod(3, "PR-3262", "Örnek Kasa Sol Kenar Sacı", image=red,
+    d.prod(3, "PR-3262", "Örnek Kasa Sol Kenar Sacı", image=img_a, big=big_a,
            **pdf("PR-3262.pdf"), **dxf("PR-3262-stnpsl304-2mm-2adet..DXF"))
     d.prod(4, "AS-3093", "Kapak Tutucu Sacı",
            **pdf("AS-3260-L-279-kapak-tutucu-makasi.pdf"), **dxf("AS-3093-st37-2mm-2adet.dxf"))

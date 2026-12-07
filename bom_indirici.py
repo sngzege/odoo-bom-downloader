@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Masaüstü arayüzü: indirme listesi, önizleme, toplu indirme."""
 
+import base64
 import json
 import os
 import queue
@@ -16,6 +17,8 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 from tkinter.scrolledtext import ScrolledText
+
+import io
 
 import gorsel
 import odoo_bom_export as core
@@ -82,7 +85,7 @@ DEFAULTS = {
     "url": "", "db": "", "user": "", "key": "", "extra_field": "",
     "export_dir": default_export_dir(),
     "want_pdf": True, "want_dxf": True, "want_igs": True, "want_bom": True,
-    "dxf_qty": True, "images": False, "combined": True,
+    "dxf_qty": True, "images": False, "combined": True, "thumb_size": 32,
 }
 
 
@@ -245,11 +248,86 @@ class Thumbs:
         return self._cache[pid]
 
 
-def row_height(min_px=36):
+THUMB_SIZES = [32, 48, 64, 96, 128]
+
+
+def row_height(size=32):
     try:
-        return max(min_px, tkfont.nametofont("TkDefaultFont").metrics("linespace") + 10)
+        text_h = tkfont.nametofont("TkDefaultFont").metrics("linespace") + 10
     except Exception:  # noqa
-        return min_px
+        text_h = 26
+    return max(size + 6, text_h)
+
+
+def on_image(tv, event):
+    """Tıklanan nokta satırdaki görselin üstünde mi."""
+    try:
+        return "image" in tv.identify_element(event.x, event.y)
+    except tk.TclError:
+        return False
+
+
+def bind_zoom(widget, app):
+    widget.bind("<Control-MouseWheel>", lambda e: app.zoom(1 if e.delta > 0 else -1))
+    widget.bind("<Control-Button-4>", lambda e: app.zoom(1))
+    widget.bind("<Control-Button-5>", lambda e: app.zoom(-1))
+
+
+class ImageViewer(tk.Toplevel):
+    """Ürün görselini büyük gösterir; image_1024 arka planda yüklenir."""
+
+    def __init__(self, app, pid, title, raw_small):
+        super().__init__(app.root)
+        self.title(title)
+        self.geometry("640x680")
+        self.minsize(240, 260)
+        self.raw = app.large_images.get(pid) or raw_small
+        self.photo, self._job = None, None
+        self.label = tk.Label(self, background="white")
+        self.label.pack(fill="both", expand=True)
+        self.info = ttk.Label(self, padding=6)
+        self.info.pack(fill="x")
+        self.bind("<Configure>", self._schedule)
+        self.bind("<Escape>", lambda e: self.destroy())
+        if pid in app.large_images:
+            self.info.config(text="Yüksek çözünürlük")
+        else:
+            self.info.config(text="Yüksek çözünürlüklü görsel yükleniyor...")
+            app.fetch_large(pid, self.set_raw)
+        self.after(50, self.render)
+
+    def set_raw(self, raw):
+        if not self.winfo_exists():
+            return
+        if raw:
+            self.raw = raw
+            self.info.config(text="Yüksek çözünürlük")
+        else:
+            self.info.config(text="Yüksek çözünürlüklü görsel yok (128 px gösteriliyor)")
+        self.render()
+
+    def _schedule(self, _e=None):
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(120, self.render)
+
+    def render(self):
+        self._job = None
+        if not self.raw or ImageTk is None:
+            self.label.config(image="", text="Görsel yok")
+            return
+        try:
+            from PIL import Image
+            im = Image.open(io.BytesIO(self.raw)).convert("RGBA")
+        except Exception:  # noqa
+            self.label.config(image="", text="Görsel açılamadı")
+            return
+        w = max(self.label.winfo_width() - 16, 50)
+        h = max(self.label.winfo_height() - 16, 50)
+        scale = min(w / im.width, h / im.height)
+        im = im.resize((max(int(im.width * scale), 1), max(int(im.height * scale), 1)), Image.LANCZOS)
+        self.photo = ImageTk.PhotoImage(im)
+        self.label.config(image=self.photo, text="")
 
 
 # --------------------------------------------------------------------------- #
@@ -259,7 +337,8 @@ class PreviewWindow(tk.Toplevel):
     def __init__(self, app, an):
         super().__init__(app.root)
         self.app, self.an = app, an
-        self.thumbs = Thumbs(32)
+        self.thumbs = Thumbs(app.thumb_size)
+        app.previews.append(self)
         self.title(f"Önizleme — {an.label}  ×{core.fmt_qty(an.qty)}")
         self.geometry("1100x650")
         self.minsize(800, 450)
@@ -337,7 +416,9 @@ class PreviewWindow(tk.Toplevel):
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         tv.bind("<Double-1>", lambda e, t=tv: self.open_item(t, t.identify_row(e.y)))
+        tv.bind("<Button-1>", lambda e, t=tv: self.click(t, e), add="+")
         tv.bind("<Button-3>", lambda e, t=tv: self.menu(t, e))
+        bind_zoom(tv, self.app)
         tv.pid_of = {}
         return tv
 
@@ -409,7 +490,23 @@ class PreviewWindow(tk.Toplevel):
             for idx, iid in enumerate(kids):
                 tv.move(iid, parent, idx)
 
+    def set_thumb_size(self, size):
+        self.thumbs = Thumbs(size)
+        for tv in (self.tree, self.flat):
+            for iid, pid in tv.pid_of.items():
+                tv.item(iid, image=self._image(pid))
+
     # ---- eylemler
+    def click(self, tv, event):
+        if on_image(tv, event):
+            iid = tv.identify_row(event.y)
+            if iid in tv.pid_of:
+                self.show_image(tv.pid_of[iid])
+
+    def show_image(self, pid):
+        r = self.an.agg[pid]["r"]
+        ImageViewer(self.app, pid, f"{r['code']}  {r['name']}", self.an.images.get(pid))
+
     def open_item(self, tv, iid):
         pid = tv.pid_of.get(iid)
         if pid:
@@ -430,6 +527,8 @@ class PreviewWindow(tk.Toplevel):
         r = self.an.agg[pid]["r"]
         m = tk.Menu(self, tearoff=0)
         m.add_command(label="Odoo'da Aç", command=lambda: self.open_item(tv, iid))
+        if self.an.images.get(pid):
+            m.add_command(label="Görseli Büyüt", command=lambda: self.show_image(pid))
         m.add_command(label="İç Referansı Kopyala", command=lambda: self.copy(r["code"]))
         m.add_command(label="Ürün Adını Kopyala", command=lambda: self.copy(r["name"]))
         m.tk_popup(event.x_root, event.y_root)
@@ -454,12 +553,15 @@ class App:
         self.last_outdir = None
         self.odoo = None
         self.items = {}                       # iid -> liste kaydı
-        self.thumbs = Thumbs(32)
+        self.thumb_size = int(self.cfg.get("thumb_size") or 32)
+        self.thumbs = Thumbs(self.thumb_size)
+        self.large_images = {}                # pid -> image_1024 baytları
+        self.previews = []
 
         root.title(APP_NAME)
         root.geometry("980x760")
         root.minsize(820, 640)
-        ttk.Style().configure("Thumb.Treeview", rowheight=row_height())
+        ttk.Style().configure("Thumb.Treeview", rowheight=row_height(self.thumb_size))
         main = ttk.Frame(root, padding=12)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
@@ -503,7 +605,10 @@ class App:
         self.list.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         self.list.bind("<Double-1>", self.on_list_double)
+        self.list.bind("<Button-1>", self.on_list_click, add="+")
+        self.list.bind("<Button-3>", self.list_menu)
         self.list.bind("<Delete>", lambda e: self.remove_items())
+        bind_zoom(self.list, self)
         lb = ttk.Frame(lst)
         lb.grid(row=1, column=0, columnspan=2, sticky="we", pady=(8, 0))
         self.preview_btn = ttk.Button(lb, text="Önizle", command=self.preview)
@@ -512,7 +617,12 @@ class App:
         ttk.Button(lb, text="Miktar...", command=self.edit_qty).pack(side="left")
         ttk.Button(lb, text="Kaldır", command=self.remove_items).pack(side="left", padx=6)
         ttk.Button(lb, text="Temizle", command=self.clear_items).pack(side="left")
-        ttk.Label(lb, text="Çift tık: önizle / miktar düzenle", foreground="#777").pack(side="right")
+        self.size_var = tk.StringVar(value=str(self.thumb_size))
+        size_cb = ttk.Combobox(lb, textvariable=self.size_var, values=[str(x) for x in THUMB_SIZES],
+                               state="readonly", width=4)
+        size_cb.pack(side="right")
+        size_cb.bind("<<ComboboxSelected>>", lambda e: self.set_thumb_size(int(self.size_var.get())))
+        ttk.Label(lb, text="Görsel boyutu (px):").pack(side="right", padx=(0, 4))
 
         # --- Seçimler
         sel = ttk.LabelFrame(main, text=" Çıktılar ve Seçenekler ", padding=10)
@@ -596,7 +706,7 @@ class App:
     def remember_choices(self):
         for k, v in self.want.items():
             self.cfg[k] = v.get()
-        self.cfg.update(dxf_qty=self.dxf_qty.get(), images=self.images.get(),
+        self.cfg.update(dxf_qty=self.dxf_qty.get(), images=self.images.get(), thumb_size=self.thumb_size,
                         combined=self.combined.get(), export_dir=self.dir_var.get().strip())
         try:
             save_config(self.cfg)
@@ -725,6 +835,61 @@ class App:
         else:
             self.preview()
 
+    def on_list_click(self, event):
+        if on_image(self.list, event):
+            iid = self.list.identify_row(event.y)
+            if iid in self.items:
+                self.show_image(iid)
+
+    def show_image(self, iid):
+        it = self.items[iid]
+        ImageViewer(self, it["pid"], f"{it['label']}  {it['name']}", it.get("raw"))
+
+    def list_menu(self, event):
+        iid = self.list.identify_row(event.y)
+        if not iid:
+            return
+        self.list.selection_set(iid)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Önizle", command=self.preview)
+        if self.items[iid].get("raw"):
+            m.add_command(label="Görseli Büyüt", command=lambda: self.show_image(iid))
+        m.add_command(label="Odoo'da Aç", command=self.open_in_odoo)
+        m.add_command(label="Miktar...", command=self.edit_qty)
+        m.add_command(label="Kaldır", command=self.remove_items)
+        m.tk_popup(event.x_root, event.y_root)
+
+    # ------------------------------------------------------------------ görsel boyutu
+    def set_thumb_size(self, size):
+        size = min(max(int(size), THUMB_SIZES[0]), THUMB_SIZES[-1])
+        self.thumb_size = self.cfg["thumb_size"] = size
+        self.size_var.set(str(size))
+        ttk.Style().configure("Thumb.Treeview", rowheight=row_height(size))
+        self.thumbs = Thumbs(size)
+        for iid, it in self.items.items():
+            self.list.item(iid, image=self.thumbs.get(it["pid"], it.get("raw")) or "")
+        self.previews = [w for w in self.previews if w.winfo_exists()]
+        for w in self.previews:
+            w.set_thumb_size(size)
+
+    def zoom(self, step):
+        sizes = THUMB_SIZES
+        i = min(range(len(sizes)), key=lambda k: abs(sizes[k] - self.thumb_size))
+        self.set_thumb_size(sizes[min(max(i + step, 0), len(sizes) - 1)])
+        return "break"
+
+    def fetch_large(self, pid, callback):
+        if pid in self.large_images:
+            return callback(self.large_images[pid])
+        if self.busy() or self.odoo is None:
+            return callback(None)
+
+        def work(put):
+            r = self.odoo.read("product.product", [pid], ["image_1024"])
+            data = r[0].get("image_1024") if r else None
+            put(("large", (pid, base64.b64decode(data) if data else None, callback)))
+        self.run_bg(work, "Görsel yükleniyor...")
+
     def edit_qty(self):
         iid = self.selected(single=True)
         if not iid:
@@ -782,7 +947,11 @@ class App:
 
     def on_preview(self, iid, an):
         if iid in self.items:
-            self.items[iid]["analysis"] = an
+            it = self.items[iid]
+            it["analysis"] = an
+            if not it.get("raw") and an.images.get(it["pid"]):
+                it["raw"] = an.images[it["pid"]]
+                self.list.item(iid, image=self.thumbs.get(it["pid"], it["raw"]) or "")
             self.set_status(iid, self.STATUS_PREVIEWED)
         n = sum(v["kontrol"] for v in an.category_stats().values())
         self.status.set(f"{an.label}: {len(an.leaf_pids())} parça" + (f", ⚠ {n}" if n else ""))
@@ -897,6 +1066,12 @@ class App:
                     title, question, ev, box = data
                     box["answer"] = messagebox.askyesno(title, question, icon="warning")
                     ev.set()
+                elif kind == "large":
+                    pid, raw, cb = data
+                    if raw:
+                        self.large_images[pid] = raw
+                    self.status.set("Hazır.")
+                    cb(raw)
                 elif kind == "added":
                     self.on_added(data)
                 elif kind == "preview":

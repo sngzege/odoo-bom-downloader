@@ -6,7 +6,7 @@
 - Parça sınıflandırma, `kurallar.json`
 - Excel: sınıf sayfaları, Kontrol Gereken, Eksik Dosya, ürün bağlantıları
 - Toplu liste Excel'i
-- İsteğe bağlı ürün görselleri, disk önbelleği
+- İsteğe bağlı ürün görselleri, disk önbelleği, büyük görsel penceresi, görsel boyutu ayarı
 - Testler
 
 ## 0.1.0
