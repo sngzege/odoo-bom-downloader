@@ -1,8 +1,10 @@
 {
-  "_aciklama": "Eşleşme büyük/küçük harf ve Türkçe karakter duyarsızdır. tam_kelime: kelimenin kendisi. kelime_baslangici: kelime başı. regex: desen. odoo_kategori: Odoo ürün kategorisi adında aranır, kontrol işareti konmaz.",
-  "profil_dxf_on_ekleri": [
-    "FE-"
-  ],
+  "surum": 2,
+  "_aciklama": "Sıra: Montaj > önek > DXF (Sac) > IGS (Boru/Profil) > Odoo kategorisi > ad kelimeleri > desenler > varsayılan. Eşleşme büyük/küçük harf ve Türkçe karakter duyarsızdır.",
+  "on_ek_siniflari": {
+    "FE-": "Fitil Kesiti",
+    "AE-": "Alüminyum Profil"
+  },
   "kategoriler": {
     "Bağlantı Elemanı": {
       "odoo_kategori": [
@@ -10,7 +12,8 @@
         "baglanti",
         "hırdavat",
         "civata",
-        "cıvata"
+        "cıvata",
+        "standart parça"
       ],
       "tam_kelime": [
         "pul",
@@ -38,7 +41,14 @@
         "nut",
         "screw",
         "washer",
-        "bearing"
+        "bearing",
+        "imbus",
+        "alyan",
+        "trifon",
+        "nutsert",
+        "rivnut",
+        "klips",
+        "tij"
       ],
       "regex": [
         "(?<![a-z0-9\\-_/.])m\\d{1,2}(?:[.,]\\d)?(?:\\s*[x×*]\\s*\\d+(?:[.,]\\d+)?)?(?![a-z0-9])",

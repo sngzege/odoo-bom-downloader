@@ -43,7 +43,7 @@ class TestNaming(unittest.TestCase):
         self.assertEqual(pp("DT-00027_al5754_3mm_1adet.dxf"), ("al5754", "3"))
         self.assertIsNone(pp("civata-sablonu.dxf"))
         self.assertEqual(pk("PR-6001-dkp-1,5mm-4adet.dxf"), "dkp-1,5mm")
-        self.assertEqual(pk("FE-80x40x3-4adet.dxf"), core.PLATE_PROFILE)
+        self.assertEqual(pk("FE-4010-epdm-4adet.dxf", [("FE-", "Fitil Kesiti")]), "Fitil Kesiti")
         self.assertEqual(pk("civata-sablonu.dxf"), core.PLATE_UNKNOWN)
 
     def test_parse_link(self):
@@ -90,17 +90,22 @@ class TestExport(unittest.TestCase):
         # DXF: sadece adet değişir, uzantı ve kod aynen kalır
         self.assertIn("PR-3262-stnpsl304-2mm-2adet..DXF", dxfs)   # 1 x 2 = 2
         self.assertIn("AS-3093-st37-2mm-2adet.dxf", dxfs)
-        # FE- profil kesitine dokunulmaz (montajda 4 adet olsa da adı aynı)
-        self.assertIn("FE-80x40x3-4adet.dxf", dxfs)
-        # adsız IGS içerikten bulunur, parça koduyla kaydedilir
-        self.assertEqual(igs, ["PR-4020.igs"])
+        # FE- / AE- kesitlerine dokunulmaz (montaj adedi farklı olsa da)
+        self.assertIn("FE-4010-epdm-4adet.dxf", dxfs)
+        self.assertIn("AE-0501-4adet.dxf", dxfs)
+        # adsız IGS içerikten bulunur, parça koduyla kaydedilir; adlı IGS adı korunur
+        self.assertEqual(igs, ["PR-4020.igs", "PR-7001-40x40x3mm L1500.igs", "PR-7002-@60x4_L1200.igs"])
         self.assertTrue(os.path.exists(res["xlsx"]))
 
     def test_categories_in_result(self):
         res, _ = self.export()
         cats = res["stats"]["categories"]
         self.assertEqual(cats["Sac"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
-        self.assertEqual(cats["Boru/Profil"]["cesit"], 2)    # FE- DXF + adsız IGS
+        self.assertEqual(cats["Boru/Profil"]["cesit"], 1)    # adsız IGS, kesit bilinmiyor
+        self.assertEqual(cats["Profil"]["cesit"], 1)
+        self.assertEqual(cats["Boru"]["cesit"], 1)
+        self.assertEqual(cats["Fitil Kesiti"]["cesit"], 1)
+        self.assertEqual(cats["Alüminyum Profil"]["cesit"], 1)
         self.assertEqual(cats["Bağlantı Elemanı"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
         self.assertEqual(cats["Freze / Tornalık"]["cesit"], 4)      # LCD ekran Odoo'da etiketsiz -> tahmin
         self.assertNotIn("Elektrik/Elektronik", cats)
@@ -142,6 +147,35 @@ class TestExport(unittest.TestCase):
         self.assertNotIn("BE-0101", codes)                            # bağlantı elemanı aranmaz
         self.assertEqual(res["stats"]["missing_pdf"], len(rows))
 
+    def test_missing_pdf_excludes_standard_parts(self):
+        from openpyxl import load_workbook
+        res, _ = self.export(want={"BOM"})
+        codes = [r[0] for r in load_workbook(res["xlsx"])["Eksik PDF"].iter_rows(min_row=2, values_only=True)]
+        for c in ("CIV-0820", "BE-0101", "BE-0201", "SM-0001", "SM-0002", "FE-4010", "AE-0501"):
+            self.assertNotIn(c, codes)
+        self.assertIn("PR-7002", codes)        # boru, PDF yok
+
+    def test_section_columns(self):
+        from openpyxl import load_workbook
+        res, _ = self.export(want={"BOM"}, qty=2)
+        wb = load_workbook(res["xlsx"])
+        ws = wb["Profil"]
+        self.assertEqual([c.value for c in ws[1]][3:7], ["Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)"])
+        self.assertEqual([c.value for c in ws[2]][3:7], ["40x40x3", 1500, 8, 12])
+        summary = [r for r in wb["Özet"].iter_rows(values_only=True) if r[0] == "Ø60x4"]
+        self.assertEqual(summary[0][:5], ("Ø60x4", "Boru", 1, 4, 4.8))
+
+    def test_hierarchy_colors(self):
+        from openpyxl import load_workbook
+        res, _ = self.export(want={"BOM"})
+        ws = load_workbook(res["xlsx"])["BOM Listesi"]
+        color = {r[1].value: r[2].fill.fgColor.rgb[-6:] for r in ws.iter_rows(min_row=2) if r[1].value is not None
+                 and r[4].value and r[4].value.strip() in ("Örnek Durak Komple", 'Örnek Durak 74" Dijital Ünite Modülü')}
+        self.assertEqual(color[0], core.ASM_LEVEL_COLORS[0])
+        self.assertEqual(color[1], core.ASM_LEVEL_COLORS[1])
+        part = next(r for r in ws.iter_rows(min_row=2) if r[3].value == "PR-5002")
+        self.assertEqual(part[2].fill.fgColor.rgb[-6:], core.PART_COLOR)
+
     def test_image_cache_reused(self):
         cache = os.path.join(self.tmp, "cache")
         self.export(image_cache=cache)
@@ -153,14 +187,15 @@ class TestExport(unittest.TestCase):
     def test_dxf_plate_subfolders(self):
         _, out = self.export(dxf_by_plate=True)
         dxf = os.path.join(out, "DXF")
-        self.assertEqual(sorted(os.listdir(dxf)), ["FE-Profil", "dkp-1,5mm", "st37-2mm", "stnpsl304-2mm"])
+        self.assertEqual(sorted(os.listdir(dxf)), ["Alüminyum Profil", "Fitil Kesiti", "dkp-1,5mm", "st37-2mm",
+                                                   "stnpsl304-2mm"])
         self.assertEqual(os.listdir(os.path.join(dxf, "stnpsl304-2mm")), ["PR-3262-stnpsl304-2mm-2adet..DXF"])
-        self.assertEqual(os.listdir(os.path.join(dxf, "FE-Profil")), ["FE-80x40x3-4adet.dxf"])
+        self.assertEqual(os.listdir(os.path.join(dxf, "Fitil Kesiti")), ["FE-4010-epdm-4adet.dxf"])
 
     def test_qty_multiplier(self):
         _, out = self.export(qty=5)
         self.assertIn("PR-3262-stnpsl304-2mm-10adet..DXF", self.files(out, "DXF"))
-        self.assertIn("FE-80x40x3-4adet.dxf", self.files(out, "DXF"))
+        self.assertIn("FE-4010-epdm-4adet.dxf", self.files(out, "DXF"))
 
     def test_variant_copy_skipped(self):
         _, out = self.export()

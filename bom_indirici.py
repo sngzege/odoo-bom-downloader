@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Masaüstü arayüzü: indirme listesi, önizleme, toplu indirme."""
+"""Masaüstü arayüzü: ürün ağacı sekmeleri, filtreler, toplu indirme."""
 
 import base64
+import io
 import json
 import os
 import queue
@@ -19,8 +20,6 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 from tkinter.scrolledtext import ScrolledText
 
-import io
-
 import gorsel
 import guncelleme
 import odoo_bom_export as core
@@ -35,7 +34,7 @@ APP_NAME = f"Odoo BOM & Teknik Dosya İndirici  v{core.__version__}"
 KEYRING_SERVICE = "OdooBomIndirici"
 socket.setdefaulttimeout(60)
 
-try:                       # API anahtarı için Windows Kimlik Bilgisi Yöneticisi (varsa)
+try:
     import keyring
 except Exception:          # noqa
     keyring = None
@@ -83,11 +82,21 @@ def default_export_dir():
     return dl if os.path.isdir(dl) else os.path.expanduser("~")
 
 
+OPTIONS = [
+    ("want_bom", "BOM listesi (Excel)"),
+    ("want_pdf", "PDF"),
+    ("want_dxf", "DXF"),
+    ("want_igs", "IGS"),
+    ("dxf_qty", "DXF adındaki adedi güncelle"),
+    ("dxf_by_plate", "DXF dosyalarını plaka klasörlerine ayır"),
+    ("images", "Ürün görselleri"),
+    ("combined", "Toplu liste (birden fazla sekme)"),
+]
+
 DEFAULTS = {
     "url": "", "db": "", "user": "", "key": "", "extra_field": "",
-    "export_dir": default_export_dir(),
-    "want_pdf": True, "want_dxf": True, "want_igs": True, "want_bom": True,
-    "dxf_qty": True, "images": False, "combined": True, "thumb_size": 32, "dxf_by_plate": True,
+    "export_dir": default_export_dir(), "thumb_size": 32, "tips": True, "cfg_version": 3,
+    **{k: True for k, _ in OPTIONS},
 }
 
 
@@ -95,9 +104,14 @@ def load_config():
     cfg = dict(DEFAULTS)
     try:
         with open(config_path(), encoding="utf-8") as fh:
-            cfg.update(json.load(fh))
+            saved = json.load(fh)
     except (OSError, ValueError):
-        pass
+        saved = {}
+    if saved.get("cfg_version", 0) < 3:      # 0.3: ek özellikler varsayılan açık
+        for k, _ in OPTIONS:
+            saved.pop(k, None)
+        saved["cfg_version"] = 3
+    cfg.update(saved)
     if keyring and cfg.get("user"):
         try:
             cfg["key"] = keyring.get_password(KEYRING_SERVICE, cfg["user"]) or cfg.get("key", "")
@@ -130,32 +144,131 @@ def connect(cfg):
 
 
 # --------------------------------------------------------------------------- #
+#  İpuçları
+# --------------------------------------------------------------------------- #
+TIPS = {
+    "input": "Montajın iç referansı (örnek: DR-SVA-3050) veya Odoo'daki ürün / ürün ağacı sayfasının bağlantısı.",
+    "getir": "Ürün ağacını Odoo'dan okur ve sağ tarafta yeni bir sekmede açar. Kısayol: Enter.",
+    "qty": "Kaç adet montaj için liste hazırlanacağı. Tüm parça miktarları ve DXF adetleri bununla çarpılır.",
+    "paste": "Panodaki metni (kopyalanan kod veya bağlantı) giriş kutusuna yapıştırır.",
+    "want_bom": "Hiyerarşik BOM, sınıf sayfaları, plaka / kesit özeti, kontrol listesi ve eksik PDF listesini içeren Excel.",
+    "want_pdf": "Parçaların teknik resimleri. Dosya adı: iç referans.",
+    "want_dxf": "Sac açılım dosyaları. Odoo'daki ad korunur.",
+    "want_igs": "Boru ve profil lazer dosyaları.",
+    "dxf_qty": "DXF adının sonundaki '-2adet' kısmı montajdaki toplam adetle değiştirilir. Malzeme, kalınlık ve kod değişmez. FE- ve AE- dosyalarına dokunulmaz.",
+    "dxf_by_plate": "DXF dosyaları malzeme-kalınlık klasörlerine ayrılır (ör. DXF\\stnpsl304-2mm). FE- ve AE- dosyaları kendi sınıf klasörüne gider.",
+    "images": "Ürün görsellerini sekmede ve Excel'de gösterir. Görsele tıklayınca büyük hali açılır. İşlem süresini uzatır.",
+    "combined": "Birden fazla sekme indirildiğinde tüm parçaları tek Excel'de toplar; her parçanın hangi montajdan ne kadar geldiği yazılır.",
+    "thumb": "Görsel boyutu. Ctrl + fare tekerleği ile de değiştirilebilir.",
+    "export_dir": "Her montaj bu konumun altında kendi iç referans klasörüne iner.",
+    "dl_tab": "Yalnızca açık olan sekmedeki montajı indirir.",
+    "dl_all": "Açık olan tüm sekmelerdeki montajları sırayla indirir.",
+    "stop": "Devam eden işlemi durdurur.",
+    "open_dir": "Son indirmenin klasörünü açar.",
+    "settings": "Odoo bağlantısı, sınıf kuralları, ipuçları ve güncelleme.",
+    "notebook": "Her montaj ayrı sekmede açılır. Sekmeyi kapatmak için sekmeye sağ tıklayın veya 'Sekmeyi Kapat'.",
+    "view": "Ürün Ağacı: montaj hiyerarşisi. Parça Listesi: her parça tek satır, toplam miktarlarla.",
+    "tab_qty": "Bu sekmenin montaj adedi. Değiştirip 'Uygula' ile miktarları yeniden hesaplayın.",
+    "f_cat": "Sınıfa göre filtre. '⚠ Kontrol gereken': sınıfı ürün adına bakılarak tahmin edilen parçalar.",
+    "f_detail": "Sac parçalar için plaka (malzeme-kalınlık), boru / profil için kesit.",
+    "f_text": "İç referans, ürün adı, plaka / kesit veya kontrol notunda arar.",
+    "f_missing": "Yalnızca PDF'i olmayan montajları ve imal parçalarını gösterir.",
+    "tree": "Mavi: montaj (alt seviyeler daha açık), sarı: parça. Çift tık: Odoo'da aç. Sağ tık: menü.",
+    "odoo_tab": "Bu montajı Odoo'da açar.",
+    "close_tab": "Sekmeyi kapatır.",
+}
+
+
+class Tooltip:
+    def __init__(self, app, widget, text):
+        self.app, self.widget, self.text, self.win, self.job = app, widget, text, None, None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", self._leave, add="+")
+
+    def _enter(self, _e):
+        if self.app.cfg.get("tips", True):
+            self.job = self.widget.after(450, self._show)
+
+    def _leave(self, _e=None):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.win:
+            self.win.destroy()
+            self.win = None
+
+    def _show(self):
+        self.job = None
+        if self.win or not self.widget.winfo_exists():
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.win = tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry(f"+{x}+{y}")
+        tk.Label(tw, text=self.text, justify="left", background="#FFFBE6", relief="solid", borderwidth=1,
+                 wraplength=340, padx=6, pady=4).pack()
+
+
+# --------------------------------------------------------------------------- #
 #  Sınıf kuralları penceresi
 # --------------------------------------------------------------------------- #
-class RulesDialog(tk.Toplevel):
-    FIELDS = [("odoo_kategori", "Odoo kategori adında geçen ifadeler (kesin, kontrol notu yok)"),
-              ("tam_kelime", "Tam kelime"),
-              ("kelime_baslangici", "Kelime başlangıcı"),
-              ("regex", "Desen (regex)")]
+HOW_IT_WORKS = (
+    "Bir parçanın sınıfı aşağıdaki sırayla belirlenir; ilk uyan kural kazanır:\n"
+    "1. Kendi ürün ağacı varsa: Montaj\n"
+    "2. İç referans veya DXF adı bir önekle başlıyorsa: önekin sınıfı (FE- Fitil Kesiti, AE- Alüminyum Profil)\n"
+    "3. DXF varsa: Sac.  IGS varsa: adında 40x40x3mm L1500 → Profil, @60x4_L1500 → Boru\n"
+    "4. Odoo ürün kategorisi, listedeki sınıfların 'Odoo kategorisi' ifadelerinden birini içeriyorsa: o sınıf (kesin)\n"
+    "5. Ürün adında bir sınıfın kelimesi geçiyorsa: o sınıf (⚠ kontrol notu)\n"
+    "6. Ürün adı bir sınıfın desenine uyuyorsa: o sınıf (⚠ kontrol notu)\n"
+    "7. Hiçbiri uymazsa: varsayılan sınıf (⚠ kontrol notu)\n"
+    "4-6. adımlarda sınıflar listedeki sırayla denenir."
+)
 
-    def __init__(self, parent):
+
+class RulesDialog(tk.Toplevel):
+    FIELDS = [
+        ("odoo_kategori", "Odoo ürün kategorisinde geçen ifade",
+         "Ürünün Odoo kategori adında bu ifade geçerse sınıf kesin atanır, kontrol notu konmaz. "
+         "Örnek: 'bağlantı' → 'All / Bağlantı Elemanları' kategorisindeki tüm ürünler."),
+        ("tam_kelime", "Ürün adında tek başına geçen kelime",
+         "Kelime ürün adında ayrı bir kelime olarak geçerse eşleşir. "
+         "Örnek: 'pul' → 'Pul M8' eşleşir, 'Pulverize Kapak' eşleşmez."),
+        ("kelime_baslangici", "Ürün adında bu ifadeyle başlayan kelime",
+         "Ürün adındaki bir kelime bu ifadeyle başlıyorsa eşleşir. "
+         "Örnek: 'somun' → 'Somun M8', 'Somunlu Ayak' eşleşir."),
+        ("regex", "Desen (regex, gelişmiş)",
+         "Kelimelerle eşleşme yoksa denenir. Örnek: M6, M8x20 gibi metrik ölçüler."),
+    ]
+
+    def __init__(self, parent, app=None):
         super().__init__(parent)
+        self.app = app
         self.title("Sınıf Kuralları")
-        self.geometry("900x640")
-        self.minsize(760, 560)
+        self.geometry("1000x720")
+        self.minsize(860, 640)
         self.transient(parent)
         self.grab_set()
         self.cur = None
+        self._loading = False
         self._load(siniflandirma.load_rules(rules_path()))
 
-        main = ttk.Frame(self, padding=12)
+        main = ttk.Frame(self, padding=10)
         main.pack(fill="both", expand=True)
-        main.columnconfigure(1, weight=1)
+        main.columnconfigure(0, weight=1)
         main.rowconfigure(0, weight=1)
+        nb = ttk.Notebook(main)
+        nb.grid(row=0, column=0, sticky="nsew")
 
-        left = ttk.LabelFrame(main, text=" Sınıflar (öncelik sırası) ", padding=8)
+        # sekme 1: sınıflar
+        t1 = ttk.Frame(nb, padding=8)
+        nb.add(t1, text="  Sınıf Kuralları  ")
+        t1.columnconfigure(1, weight=1)
+        t1.rowconfigure(0, weight=1)
+        left = ttk.LabelFrame(t1, text=" Sınıflar (deneme sırası) ", padding=8)
         left.grid(row=0, column=0, sticky="ns", padx=(0, 10))
-        self.lb = tk.Listbox(left, exportselection=False, width=24, height=14)
+        self.lb = tk.Listbox(left, exportselection=False, width=24, height=12)
         self.lb.pack(fill="y", expand=True)
         self.lb.bind("<<ListboxSelect>>", lambda e: self.select())
         lbb = ttk.Frame(left)
@@ -163,59 +276,81 @@ class RulesDialog(tk.Toplevel):
         for text, cmd in [("Ekle", self.add), ("Sil", self.delete), ("▲", lambda: self.move(-1)),
                           ("▼", lambda: self.move(1))]:
             ttk.Button(lbb, text=text, width=5, command=cmd).pack(side="left", padx=1)
-        ttk.Label(left, text="Sac ve Boru/Profil dosyaya göre\natanır, bu listeden önce gelir.",
-                  foreground="#777").pack(anchor="w", pady=(8, 0))
+        ttk.Label(left, text="Üstteki sınıf önce denenir.", foreground="#777").pack(anchor="w", pady=(6, 0))
 
-        right = ttk.LabelFrame(main, text=" Seçili sınıf ", padding=8)
+        right = ttk.LabelFrame(t1, text=" Seçili sınıfın kuralları ", padding=8)
         right.grid(row=0, column=1, sticky="nsew")
-        right.columnconfigure(1, weight=1)
-        ttk.Label(right, text="Sınıf adı:").grid(row=0, column=0, sticky="w")
+        right.columnconfigure(0, weight=1)
+        nf = ttk.Frame(right)
+        nf.grid(row=0, column=0, sticky="we", pady=(0, 4))
+        nf.columnconfigure(1, weight=1)
+        ttk.Label(nf, text="Sınıf adı:").grid(row=0, column=0, sticky="w")
         self.name_var = tk.StringVar()
-        ttk.Entry(right, textvariable=self.name_var).grid(row=0, column=1, sticky="we", pady=(0, 6))
+        ttk.Entry(nf, textvariable=self.name_var).grid(row=0, column=1, sticky="we", padx=(6, 0))
         self.texts = {}
-        for i, (key, label) in enumerate(self.FIELDS):
-            ttk.Label(right, text=label + ":").grid(row=1 + 2 * i, column=0, columnspan=2, sticky="w")
-            t = tk.Text(right, height=4, wrap="word", font=("Consolas", 10), undo=True)
-            t.grid(row=2 + 2 * i, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
+        for i, (key, title, help_text) in enumerate(self.FIELDS):
+            r = 1 + 3 * i
+            ttk.Label(right, text=title, font=("Segoe UI", 9, "bold")).grid(row=r, column=0, sticky="w",
+                                                                             pady=(6, 0))
+            ttk.Label(right, text=help_text, foreground="#666", wraplength=640, justify="left").grid(
+                row=r + 1, column=0, sticky="w")
+            t = tk.Text(right, height=3, wrap="word", font=("Consolas", 10), undo=True)
+            t.grid(row=r + 2, column=0, sticky="nsew", pady=(2, 0))
             t.bind("<KeyRelease>", lambda e: self.run_test())
-            right.rowconfigure(2 + 2 * i, weight=1)
+            right.rowconfigure(r + 2, weight=1, minsize=54)
             self.texts[key] = t
-        ttk.Label(right, text="Her satıra bir ifade. Harf ve Türkçe karakter farkı gözetilmez.",
-                  foreground="#777").grid(
-            row=10, column=0, columnspan=2, sticky="w")
+        ttk.Label(right, text="Her satıra bir ifade. Büyük/küçük harf ve Türkçe karakter farkı gözetilmez.",
+                  foreground="#777").grid(row=13, column=0, sticky="w", pady=(4, 0))
 
-        gen = ttk.LabelFrame(main, text=" Genel ", padding=8)
-        gen.grid(row=1, column=0, columnspan=2, sticky="we", pady=(10, 0))
-        gen.columnconfigure(1, weight=1)
-        gen.columnconfigure(3, weight=1)
-        ttk.Label(gen, text="Profil DXF önekleri:").grid(row=0, column=0, sticky="w")
-        self.prefix_var = tk.StringVar(value=", ".join(self.data.get("profil_dxf_on_ekleri", ["FE-"])))
-        ttk.Entry(gen, textvariable=self.prefix_var).grid(row=0, column=1, sticky="we", padx=(4, 12))
-        ttk.Label(gen, text="Eşleşme yoksa sınıf:").grid(row=0, column=2, sticky="w")
-        self.default_var = tk.StringVar(value=self.data.get("varsayilan_kategori", "Freze / Tornalık"))
-        ttk.Entry(gen, textvariable=self.default_var).grid(row=0, column=3, sticky="we", padx=4)
+        # sekme 2: önekler ve varsayılan
+        t2 = ttk.Frame(nb, padding=12)
+        nb.add(t2, text="  Önekler ve Varsayılan  ")
+        t2.columnconfigure(0, weight=1)
+        ttk.Label(t2, text="Önek sınıfları", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(t2, text="Her satıra 'ÖNEK = Sınıf'. İç referansı veya DXF adı bu önekle başlayan parçalar bu "
+                           "sınıfa atanır; DXF adı ve adedi değiştirilmez, DXF kendi sınıf klasörüne iner. "
+                           "Bu kural dosya ve ad kurallarından önce uygulanır.",
+                  foreground="#666", wraplength=820, justify="left").grid(row=1, column=0, sticky="w")
+        self.prefix_text = tk.Text(t2, height=6, font=("Consolas", 10))
+        self.prefix_text.grid(row=2, column=0, sticky="we", pady=(4, 12))
+        self.prefix_text.bind("<KeyRelease>", lambda e: self.run_test())
+        ttk.Label(t2, text="Hiçbir kurala uymayan parça", font=("Segoe UI", 9, "bold")).grid(row=3, column=0,
+                                                                                            sticky="w")
+        ttk.Label(t2, text="Dosyası olmayan ve hiçbir sınıfın kuralına uymayan parçaların sınıfı. "
+                           "Bu sınıftaki parçalar teknik resim (PDF) gerektiren imal parçası sayılır.",
+                  foreground="#666", wraplength=820, justify="left").grid(row=4, column=0, sticky="w")
+        self.default_var = tk.StringVar()
+        ttk.Entry(t2, textvariable=self.default_var, width=40).grid(row=5, column=0, sticky="w", pady=(4, 0))
+
+        # sekme 3: nasıl çalışır
+        t3 = ttk.Frame(nb, padding=12)
+        nb.add(t3, text="  Nasıl Çalışır  ")
+        ttk.Label(t3, text=HOW_IT_WORKS, justify="left").pack(anchor="w")
 
         test = ttk.LabelFrame(main, text=" Deneme ", padding=8)
-        test.grid(row=2, column=0, columnspan=2, sticky="we", pady=(10, 0))
-        test.columnconfigure(1, weight=1)
-        test.columnconfigure(3, weight=1)
-        self.t_name, self.t_categ = tk.StringVar(value="Somun M8"), tk.StringVar(value="All / Genel")
-        ttk.Label(test, text="Ürün adı:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(test, textvariable=self.t_name).grid(row=0, column=1, sticky="we", padx=(4, 12))
-        ttk.Label(test, text="Odoo kategorisi:").grid(row=0, column=2, sticky="w")
-        ttk.Entry(test, textvariable=self.t_categ).grid(row=0, column=3, sticky="we", padx=4)
+        test.grid(row=1, column=0, sticky="we", pady=(10, 0))
+        for c in (1, 3, 5):
+            test.columnconfigure(c, weight=1)
+        self.t_name = tk.StringVar(value="Somun M8")
+        self.t_code = tk.StringVar(value="")
+        self.t_categ = tk.StringVar(value="All / Genel")
+        for i, (label, var) in enumerate([("Ürün adı:", self.t_name), ("İç referans:", self.t_code),
+                                          ("Odoo kategorisi:", self.t_categ)]):
+            ttk.Label(test, text=label).grid(row=0, column=2 * i, sticky="w")
+            ttk.Entry(test, textvariable=var).grid(row=0, column=2 * i + 1, sticky="we", padx=(4, 12))
         self.t_result = tk.StringVar()
         ttk.Label(test, textvariable=self.t_result, font=("Segoe UI", 10, "bold")).grid(
-            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        for v in (self.t_name, self.t_categ, self.prefix_var, self.default_var, self.name_var):
+            row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        for v in (self.t_name, self.t_code, self.t_categ, self.default_var, self.name_var):
             v.trace_add("write", lambda *a: self.run_test())
 
         b = ttk.Frame(main)
-        b.grid(row=3, column=0, columnspan=2, sticky="we", pady=(12, 0))
+        b.grid(row=2, column=0, sticky="we", pady=(10, 0))
         ttk.Button(b, text="Varsayılanlara Dön", command=self.reset).pack(side="left")
         ttk.Button(b, text="Vazgeç", command=self.destroy).pack(side="right")
         ttk.Button(b, text="Kaydet", command=self.save).pack(side="right", padx=6)
 
+        self._fill_general()
         self.refresh_list(0)
 
     # ---- veri
@@ -223,32 +358,48 @@ class RulesDialog(tk.Toplevel):
         self.data = json.loads(json.dumps(rules))
         self.cats = [[name, dict(r)] for name, r in self.data.get("kategoriler", {}).items()]
 
+    def _fill_general(self):
+        self._loading = True
+        prefixes = self.data.get("on_ek_siniflari", siniflandirma.DEFAULT_PREFIXES)
+        self.prefix_text.delete("1.0", "end")
+        self.prefix_text.insert("1.0", "\n".join(f"{p} = {c}" for p, c in prefixes.items()))
+        self.default_var.set(self.data.get("varsayilan_kategori", "Freze / Tornalık"))
+        self._loading = False
+
     @staticmethod
-    def _split(text):
+    def _lines(text):
         out = []
-        for line in text.replace(",", "\n").splitlines():
+        for line in text.splitlines():
             w = line.strip()
             if w and w not in out:
                 out.append(w)
         return out
 
+    def _prefixes(self):
+        out = OrderedDict()
+        for line in self._lines(self.prefix_text.get("1.0", "end")):
+            if "=" in line:
+                p, c = line.split("=", 1)
+                if p.strip() and c.strip():
+                    out[p.strip()] = c.strip()
+        return out
+
     def store(self):
-        if self.cur is None or self.cur >= len(self.cats):
+        """Ekrandaki alanları seçili sınıfa yazar."""
+        if self._loading or self.cur is None or self.cur >= len(self.cats):
             return
-        name = self.name_var.get().strip() or self.cats[self.cur][0]
         rule = self.cats[self.cur][1]
-        for key, _ in self.FIELDS:
-            raw = self.texts[key].get("1.0", "end")
-            # desenler virgül içerebilir: yalnızca satır bazında ayrılır
-            rule[key] = ([x.strip() for x in raw.splitlines() if x.strip()] if key == "regex"
-                         else self._split(raw))
-        self.cats[self.cur][0] = name
+        for key, _, _ in self.FIELDS:
+            rule[key] = self._lines(self.texts[key].get("1.0", "end"))
+        self.cats[self.cur][0] = self.name_var.get().strip() or self.cats[self.cur][0]
 
     def rules(self):
         self.store()
         out = dict(self.data)
+        out["surum"] = siniflandirma.RULES_VERSION
         out["kategoriler"] = OrderedDict((n, r) for n, r in self.cats)
-        out["profil_dxf_on_ekleri"] = self._split(self.prefix_var.get()) or ["FE-"]
+        out["on_ek_siniflari"] = self._prefixes()
+        out.pop("profil_dxf_on_ekleri", None)
         out["varsayilan_kategori"] = self.default_var.get().strip() or "Freze / Tornalık"
         return out
 
@@ -257,16 +408,16 @@ class RulesDialog(tk.Toplevel):
         self.lb.delete(0, "end")
         for name, _ in self.cats:
             self.lb.insert("end", name)
+        self.cur = None
         if self.cats:
             i = min(select if select is not None else 0, len(self.cats) - 1)
             self.lb.selection_set(i)
-            self.cur = None
             self.select()
         self.run_test()
 
     def select(self):
         sel = self.lb.curselection()
-        if not sel:
+        if not sel or sel[0] == self.cur:
             return
         self.store()
         if self.cur is not None and self.cur < len(self.cats):
@@ -275,26 +426,30 @@ class RulesDialog(tk.Toplevel):
             self.lb.selection_set(sel[0])
         self.cur = sel[0]
         name, rule = self.cats[self.cur]
-        self.name_var.set(name)
-        for key, _ in self.FIELDS:
-            t = self.texts[key]
-            t.delete("1.0", "end")
-            t.insert("1.0", "\n".join(rule.get(key, [])))
+        self._loading = True
+        try:
+            self.name_var.set(name)
+            for key, _, _ in self.FIELDS:
+                t = self.texts[key]
+                t.delete("1.0", "end")
+                t.insert("1.0", "\n".join(rule.get(key, [])))
+        finally:
+            self._loading = False
+        self.run_test()
 
     def add(self):
         self.store()
         name = simpledialog.askstring("Yeni sınıf", "Sınıf adı:", parent=self)
         if name and name.strip():
-            self.cats.append([name.strip(), {k: [] for k, _ in self.FIELDS}])
-            self.cur = None
+            self.cats.append([name.strip(), {k: [] for k, _, _ in self.FIELDS}])
             self.refresh_list(len(self.cats) - 1)
 
     def delete(self):
         if self.cur is None or not self.cats:
             return
         if messagebox.askyesno("Sınıf sil", f"'{self.cats[self.cur][0]}' silinsin mi?", parent=self):
-            del self.cats[self.cur]
-            i, self.cur = self.cur, None
+            i = self.cur
+            del self.cats[i]
             self.refresh_list(max(i - 1, 0))
 
     def move(self, step):
@@ -304,15 +459,16 @@ class RulesDialog(tk.Toplevel):
         i, j = self.cur, self.cur + step
         if 0 <= j < len(self.cats):
             self.cats[i], self.cats[j] = self.cats[j], self.cats[i]
-            self.cur = None
             self.refresh_list(j)
 
     # ---- deneme / kaydet
     def run_test(self):
+        if self._loading:
+            return
         try:
             c = siniflandirma.Classifier(self.rules())
-            r = c.classify(self.t_name.get(), self.t_categ.get())
-            mark = "  ⚠ kontrol" if r["kontrol"] else ""
+            r = c.classify(self.t_name.get(), self.t_categ.get(), code=self.t_code.get())
+            mark = "  ⚠ kontrol notu" if r["kontrol"] else ""
             self.t_result.set(f"Sonuç: {r['kategori']}   ({r['kaynak']}: {r['neden']}){mark}")
         except re.error as e:
             self.t_result.set(f"Desen hatası: {e}")
@@ -328,17 +484,21 @@ class RulesDialog(tk.Toplevel):
         except re.error as e:
             messagebox.showerror("Sınıf Kuralları", f"Desen hatası: {e}", parent=self)
             return
-        with open(rules_path(), "w", encoding="utf-8") as fh:
-            json.dump(rules, fh, ensure_ascii=False, indent=2)
+        try:
+            with open(rules_path(), "w", encoding="utf-8") as fh:
+                json.dump(rules, fh, ensure_ascii=False, indent=2)
+        except OSError as e:
+            messagebox.showerror("Sınıf Kuralları", f"Kaydedilemedi: {e}", parent=self)
+            return
+        if self.app:
+            self.app.on_rules_saved()
         self.destroy()
 
     def reset(self):
         if messagebox.askyesno("Sınıf Kuralları", "Kurallar varsayılana dönsün mü? (Kaydet ile uygulanır)",
                                parent=self):
             self._load(siniflandirma.load_rules(None))
-            self.prefix_var.set(", ".join(self.data.get("profil_dxf_on_ekleri", ["FE-"])))
-            self.default_var.set(self.data.get("varsayilan_kategori", "Freze / Tornalık"))
-            self.cur = None
+            self._fill_general()
             self.refresh_list(0)
 
 
@@ -359,42 +519,52 @@ class SettingsDialog(tk.Toplevel):
         f.pack(fill="both", expand=True)
         self.vars = {}
 
-        def row(r, label, key, hint="", show=None):
-            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3, padx=(0, 10))
+        def row(r, label, key, hint="", show=None, tip=None):
+            lab = ttk.Label(f, text=label)
+            lab.grid(row=r, column=0, sticky="w", pady=3, padx=(0, 10))
             v = tk.StringVar(value=cfg.get(key, ""))
             e = ttk.Entry(f, textvariable=v, width=44, show=show)
             e.grid(row=r, column=1, sticky="we", pady=3)
             if hint:
                 ttk.Label(f, text=hint, foreground="#777").grid(row=r + 1, column=1, sticky="w")
+            if tip:
+                app.tip(e, tip)
+                app.tip(lab, tip)
             self.vars[key] = v
             return e
 
-        row(0, "Odoo adresi:", "url", "Örnek: odoo.firma.com")
-        row(2, "Veritabanı:", "db", "Boş: otomatik")
-        row(4, "Kullanıcı (e-posta):", "user")
-        self.key_entry = row(6, "Şifre / API anahtarı:", "key", show="•")
+        row(0, "Odoo adresi:", "url", "Örnek: odoo.firma.com", tip="Odoo'ya tarayıcıda giriş yapılan adres.")
+        row(2, "Veritabanı:", "db", "Boş: otomatik", tip="Sunucuda tek veritabanı varsa boş bırakın.")
+        row(4, "Kullanıcı (e-posta):", "user", tip="Odoo giriş e-postası.")
+        self.key_entry = row(6, "Şifre / API anahtarı:", "key", show="•",
+                             tip="Odoo giriş şifresi. Hesapta iki adımlı doğrulama açıksa API anahtarı.")
         self.show_key = tk.BooleanVar(value=False)
         ttk.Checkbutton(f, text="Göster", variable=self.show_key,
                         command=lambda: self.key_entry.config(show="" if self.show_key.get() else "•")
                         ).grid(row=7, column=1, sticky="w")
-        ttk.Label(f, text="Odoo giriş şifresi veya API anahtarı (iki adımlı doğrulama açıksa API anahtarı)",
-                  foreground="#777", wraplength=330).grid(row=8, column=1, sticky="w")
 
         ttk.Separator(f).grid(row=9, column=0, columnspan=2, sticky="we", pady=10)
-        row(10, "Ek alan (gelişmiş):", "extra_field",
-            "Örnek: product.template.x_worksheet_ids")
+        row(10, "Ek alan (gelişmiş):", "extra_field", "Örnek: product.template.x_worksheet_ids",
+            tip="Yalnızca dosyalar ürün kartı dışında özel bir many2many alanda tutuluyorsa.")
 
         ttk.Label(f, text="Sınıflandırma kuralları:").grid(row=12, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(f, text="Sınıfları Düzenle", command=lambda: RulesDialog(self)).grid(
-            row=12, column=1, sticky="w", pady=(8, 0))
-        ttk.Label(f, text="Değişiklikler sonraki işlemde uygulanır.", foreground="#777"
-                  ).grid(row=13, column=1, sticky="w")
+        rb = ttk.Button(f, text="Sınıfları Düzenle", command=lambda: RulesDialog(self, app))
+        rb.grid(row=12, column=1, sticky="w", pady=(8, 0))
+        app.tip(rb, "Parçaların hangi sınıfa (Bağlantı Elemanı, Sarf Malzeme...) atanacağını belirleyen "
+                    "kelime listeleri ve Odoo kategori ifadeleri.")
+
+        self.tips_var = tk.BooleanVar(value=cfg.get("tips", True))
+        tc = ttk.Checkbutton(f, text="İpuçlarını göster", variable=self.tips_var)
+        tc.grid(row=14, column=1, sticky="w", pady=(8, 0))
+        app.tip(tc, "Açıkken butonların ve alanların üzerine gelince açıklama balonu ve bölüm açıklamaları görünür.")
         if not keyring:
             ttk.Label(f, text="Şifre / API anahtarı yerel ayar dosyasında saklanır.",
-                      foreground="#a60").grid(row=14, column=0, columnspan=2, sticky="w", pady=(8, 0))
+                      foreground="#a60").grid(row=15, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Separator(f).grid(row=16, column=0, columnspan=2, sticky="we", pady=(12, 8))
         ttk.Label(f, text=f"Sürüm: {core.__version__}").grid(row=17, column=0, sticky="w")
-        ttk.Button(f, text="Güncelle", command=lambda: app.check_update(self)).grid(row=17, column=1, sticky="w")
+        ub = ttk.Button(f, text="Güncelle", command=lambda: app.check_update(self))
+        ub.grid(row=17, column=1, sticky="w")
+        app.tip(ub, "Yeni sürüm varsa indirir, kurar ve programı yeniden açar. Ayarlar korunur.")
 
         b = ttk.Frame(f)
         b.grid(row=18, column=0, columnspan=2, sticky="e", pady=(14, 0))
@@ -430,7 +600,9 @@ class SettingsDialog(tk.Toplevel):
 
     def save(self):
         self.app.cfg.update(self.values())
+        self.app.cfg["tips"] = self.tips_var.get()
         save_config(self.app.cfg)
+        self.app.apply_tips()
         self.app.log("Ayarlar kaydedildi.")
         self.destroy()
 
@@ -540,97 +712,118 @@ class ImageViewer(tk.Toplevel):
         self.label.config(image=self.photo, text="")
 
 
+
+
 # --------------------------------------------------------------------------- #
-#  Önizleme penceresi
+#  Ürün ağacı sekmesi
 # --------------------------------------------------------------------------- #
-class PreviewWindow(tk.Toplevel):
-    def __init__(self, app, an):
-        super().__init__(app.root)
-        self.app, self.an = app, an
+ALL, CHECK, ASM = "Tümü", "⚠ Kontrol gereken", "Montaj"
+
+
+def hexcolor(c):
+    return "#" + c
+
+
+class BomTab(ttk.Frame):
+    COLS = ["ad", "miktar", "toplam", "birim", "kategori", "detay", "dosyalar", "montajlar", "kontrol"]
+    HEADS = {"ad": ("Ürün Adı", 250), "miktar": ("Miktar", 65), "toplam": ("Toplam Miktar", 105),
+             "birim": ("Birim", 55), "kategori": ("Sınıf", 125), "detay": ("Plaka / Kesit", 125),
+             "dosyalar": ("Dosyalar", 105), "montajlar": ("Üst Montaj", 130), "kontrol": ("Kontrol Notu", 240)}
+    CENTER = {"miktar", "toplam", "birim"}
+
+    def __init__(self, app, nb, item):
+        super().__init__(nb, padding=(6, 6))
+        self.app, self.item = app, item
         self.thumbs = Thumbs(app.thumb_size)
-        app.previews.append(self)
-        self.title(f"Önizleme — {an.label}  ×{core.fmt_qty(an.qty)}")
-        self.geometry("1100x650")
-        self.minsize(800, 450)
+        self.last_result = None
 
-        top = ttk.Frame(self, padding=(10, 8))
+        # --- üst satır
+        top = ttk.Frame(self)
         top.pack(fill="x")
-        root_name = an.agg[an.pid]["r"]["name"]
-        ttk.Label(top, text=f"{an.label}  {root_name}   Miktar: {core.fmt_qty(an.qty)}",
-                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        stats = an.category_stats()
-        parts = [f"{c}: {v['cesit']}" + (f" (⚠{v['kontrol']})" if v["kontrol"] else "")
-                 for c, v in stats.items()]
-        n_check = sum(v["kontrol"] for v in stats.values())
-        ttk.Label(top, text="   ·   ".join(parts), foreground="#444").pack(anchor="w", pady=(2, 0))
-        if n_check:
-            ttk.Label(top, text=f"⚠ Kontrol gereken: {n_check}", foreground="#b45309").pack(anchor="w")
+        self.title_var = tk.StringVar()
+        ttk.Label(top, textvariable=self.title_var, font=("Segoe UI", 11, "bold")).pack(side="left")
+        cb = ttk.Button(top, text="Sekmeyi Kapat", command=lambda: app.close_tab(self))
+        cb.pack(side="right")
+        app.tip(cb, TIPS["close_tab"])
+        ob = ttk.Button(top, text="Odoo'da Aç", command=lambda: webbrowser.open(item["url"]))
+        ob.pack(side="right", padx=6)
+        app.tip(ob, TIPS["odoo_tab"])
+        ab = ttk.Button(top, text="Uygula", width=7, command=self.apply_qty)
+        ab.pack(side="right")
+        self.qty_var = tk.StringVar(value=core.fmt_qty(item["qty"]))
+        qs = ttk.Spinbox(top, from_=1, to=10000, textvariable=self.qty_var, width=6)
+        qs.pack(side="right", padx=4)
+        qs.bind("<Return>", lambda e: self.apply_qty())
+        ql = ttk.Label(top, text="Miktar:")
+        ql.pack(side="right")
+        for w in (qs, ql, ab):
+            app.tip(w, TIPS["tab_qty"])
 
-        nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=10, pady=(4, 0))
-        self.tree = self._make_tree(nb, show_tree=True)
-        nb.add(self.tree.master, text="  Ürün Ağacı  ")
-        flat_frame = ttk.Frame(nb)
-        bar = ttk.Frame(flat_frame, padding=(0, 6))
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Sınıf:").pack(side="left")
-        self.filter_var = tk.StringVar(value="Tümü")
-        choices = ["Tümü", "⚠ Kontrol gereken"] + list(stats)
-        cb = ttk.Combobox(bar, textvariable=self.filter_var, values=choices, state="readonly", width=22)
-        cb.pack(side="left", padx=(4, 12))
-        cb.bind("<<ComboboxSelected>>", lambda e: self.fill_flat())
-        plates = sorted({p[2] for p in (an.plate(x) for x in an.leaf_pids()) if p})
-        ttk.Label(bar, text="Plaka:").pack(side="left")
-        self.plate_var = tk.StringVar(value="Tümü")
-        pc = ttk.Combobox(bar, textvariable=self.plate_var, values=["Tümü"] + plates, state="readonly", width=18)
-        pc.pack(side="left", padx=(4, 12))
-        pc.bind("<<ComboboxSelected>>", lambda e: self.fill_flat())
-        ttk.Label(bar, text="Ara:").pack(side="left")
-        self.search_var = tk.StringVar()
-        se = ttk.Entry(bar, textvariable=self.search_var, width=24)
-        se.pack(side="left", padx=4)
-        self.search_var.trace_add("write", lambda *a: self.fill_flat())
+        self.stats_var = tk.StringVar()
+        ttk.Label(self, textvariable=self.stats_var, foreground="#444", wraplength=1000,
+                  justify="left").pack(anchor="w", pady=(2, 0))
+        self.status_var = tk.StringVar()
+        ttk.Label(self, textvariable=self.status_var, foreground="#15803d").pack(anchor="w")
+
+        # --- filtreler
+        vbar = ttk.Frame(self, padding=(0, 6, 0, 0))
+        vbar.pack(fill="x")
+        ttk.Label(vbar, text="Görünüm:").pack(side="left")
+        self.mode = tk.StringVar(value="tree")
+        for text, val in [("Ürün Ağacı", "tree"), ("Parça Listesi", "flat")]:
+            rb = ttk.Radiobutton(vbar, text=text, value=val, variable=self.mode, command=self.refill)
+            rb.pack(side="left", padx=(6, 6))
+            app.tip(rb, TIPS["view"])
         self.count_var = tk.StringVar()
-        ttk.Label(bar, textvariable=self.count_var, foreground="#555").pack(side="right")
-        self.flat = self._make_tree(flat_frame, show_tree=False, parents_col=True)
-        self.flat.master.pack(fill="both", expand=True)
-        nb.add(flat_frame, text="  Parça Listesi  ")
+        ttk.Label(vbar, textvariable=self.count_var, foreground="#555").pack(side="right")
+        bar = ttk.Frame(self, padding=(0, 4, 0, 4))
+        bar.pack(fill="x")
 
-        btns = ttk.Frame(self, padding=10)
-        btns.pack(fill="x")
-        ttk.Label(btns, text="Çift tık: Odoo'da aç", foreground="#777").pack(side="left")
-        ttk.Button(btns, text="Kapat", command=self.destroy).pack(side="right")
-        ttk.Button(btns, text="Odoo'da Aç", command=self.open_selected).pack(side="right", padx=6)
+        def labeled(text, widget, tip):
+            lab = ttk.Label(bar, text=text)
+            lab.pack(side="left")
+            widget.pack(side="left", padx=(4, 10))
+            app.tip(lab, tip)
+            app.tip(widget, tip)
 
-        self.fill_tree()
-        self.fill_flat()
+        self.cat_var = tk.StringVar(value=ALL)
+        self.cat_cb = ttk.Combobox(bar, textvariable=self.cat_var, state="readonly", width=18)
+        self.cat_cb.bind("<<ComboboxSelected>>", lambda e: self.refill())
+        labeled("Sınıf:", self.cat_cb, TIPS["f_cat"])
+        self.det_var = tk.StringVar(value=ALL)
+        self.det_cb = ttk.Combobox(bar, textvariable=self.det_var, state="readonly", width=15)
+        self.det_cb.bind("<<ComboboxSelected>>", lambda e: self.refill())
+        labeled("Plaka / Kesit:", self.det_cb, TIPS["f_detail"])
+        self.text_var = tk.StringVar()
+        te = ttk.Entry(bar, textvariable=self.text_var, width=18)
+        self.text_var.trace_add("write", lambda *a: self.refill())
+        labeled("Parça adı / kod:", te, TIPS["f_text"])
+        self.missing_var = tk.BooleanVar(value=False)
+        mc = ttk.Checkbutton(bar, text="Eksik PDF", variable=self.missing_var, command=self.refill)
+        mc.pack(side="left")
+        app.tip(mc, TIPS["f_missing"])
+        rs = ttk.Button(bar, text="Filtreyi Temizle", command=self.clear_filters)
+        rs.pack(side="left", padx=(10, 0))
 
-    # ---- tablo
-    def _make_tree(self, parent, show_tree, parents_col=False):
-        frame = ttk.Frame(parent)
-        cols = ["ad", "miktar", "toplam", "birim", "kategori", "plaka", "dosyalar", "kontrol"]
-        if parents_col:
-            cols.insert(6, "montajlar")
-        tv = ttk.Treeview(frame, columns=cols, style="Thumb.Treeview",
-                          show=("tree", "headings"), selectmode="browse")
-        heads = {"ad": ("Ürün Adı", 230), "miktar": ("Miktar", 60), "toplam": ("Toplam Miktar", 105),
-                 "birim": ("Birim", 55), "kategori": ("Sınıf", 120), "plaka": ("Plaka", 115),
-                 "dosyalar": ("Dosyalar", 90),
-                 "montajlar": ("Üst Montaj", 130), "kontrol": ("Kontrol Notu", 260)}
+        # --- tablo
+        frame = ttk.Frame(self)
+        frame.pack(fill="both", expand=True)
+        tv = self.tv = ttk.Treeview(frame, columns=self.COLS, style="Thumb.Treeview",
+                                    show=("tree", "headings"), selectmode="browse")
         tv.heading("#0", text="İç Referans")
-        tv.column("#0", width=200 if show_tree else 150, stretch=False)
-        for c in cols:
-            tv.heading(c, text=heads[c][0], command=lambda c=c, t=tv: self.sort(t, c))
-            tv.column(c, width=heads[c][1], stretch=c in ("ad", "kontrol"),
-                      anchor="center" if c in ("miktar", "toplam", "birim") else "w")
-        if parents_col:
-            tv["displaycolumns"] = [c for c in cols if c != "miktar"]
+        tv.column("#0", width=220, stretch=False)
+        for c in self.COLS:
+            tv.heading(c, text=self.HEADS[c][0], command=lambda c=c: self.sort(c))
+            tv.column(c, width=self.HEADS[c][1], stretch=c in ("ad", "kontrol"),
+                      anchor="center" if c in self.CENTER else "w")
         bold = tkfont.nametofont("TkDefaultFont").copy()
         bold.configure(weight="bold")
         self._bold = bold
-        tv.tag_configure("asm", background="#DDEBF7", font=bold)
-        tv.tag_configure("check", background="#FFE699")
-        tv.tag_configure("warn", background="#FCE4D6")
+        for lvl, color in enumerate(core.ASM_LEVEL_COLORS):
+            tv.tag_configure(f"asm{lvl}", background=hexcolor(color), font=bold)
+        tv.tag_configure("part", background=hexcolor(core.PART_COLOR))
+        tv.tag_configure("check", foreground="#B45309")
+        tv.tag_configure("dim", foreground="#8a8a8a")
         ys = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tv.xview)
         tv.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -639,81 +832,175 @@ class PreviewWindow(tk.Toplevel):
         xs.grid(row=1, column=0, sticky="ew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
-        tv.bind("<Double-1>", lambda e, t=tv: self.open_item(t, t.identify_row(e.y)))
-        tv.bind("<Button-1>", lambda e, t=tv: self.click(t, e), add="+")
-        tv.bind("<Button-3>", lambda e, t=tv: self.menu(t, e))
-        bind_zoom(tv, self.app)
+        tv.bind("<Double-1>", lambda e: self.open_item(tv.identify_row(e.y)))
+        tv.bind("<Button-1>", self.click, add="+")
+        tv.bind("<Button-3>", self.menu)
+        bind_zoom(tv, app)
+        app.tip(tv, TIPS["tree"])
         tv.pid_of = {}
-        return tv
 
+        self.set_analysis(item["analysis"])
+
+    # ---- veri
+    @property
+    def an(self):
+        return self.item["analysis"]
+
+    def tab_text(self):
+        mark = "  ✓" if self.last_result else ""
+        return f"{self.item['label']}  x{core.fmt_qty(self.item['qty'])}{mark}"
+
+    def set_analysis(self, an):
+        self.item["analysis"] = an
+        self.thumbs = Thumbs(self.app.thumb_size)
+        root = an.agg[an.pid]["r"]
+        self.title_var.set(f"{an.label}  {root['name']}")
+        stats = an.category_stats()
+        parts = [f"{c}: {v['cesit']}" + (f" (⚠{v['kontrol']})" if v["kontrol"] else "") for c, v in stats.items()]
+        miss = len(an.missing_pdf_pids())
+        self.stats_var.set("   ·   ".join(parts) + (f"   ·   Eksik PDF: {miss}" if miss else ""))
+        self.missing = set(an.missing_pdf_pids())
+        self.detail = {}
+        for pid in an.agg:
+            plate, sec = an.plate(pid), an.section(pid)
+            if plate:
+                self.detail[pid] = plate[2]
+            elif sec:
+                self.detail[pid] = sec["kesit"] + (f" L{core.fmt_qty(sec['boy'])}" if sec["boy"] else "")
+            elif an.cls[pid]["kategori"] == "Sac":
+                self.detail[pid] = "Belirsiz"
+            else:
+                self.detail[pid] = ""
+        cats = [ALL, CHECK, ASM] + [c for c in stats if c != ASM]
+        self.cat_cb.config(values=cats)
+        if self.cat_var.get() not in cats:
+            self.cat_var.set(ALL)
+        dets = [ALL] + sorted({d.split(" L")[0] for d in self.detail.values() if d})
+        self.det_cb.config(values=dets)
+        if self.det_var.get() not in dets:
+            self.det_var.set(ALL)
+        self.refill()
+
+    def clear_filters(self):
+        self.cat_var.set(ALL)
+        self.det_var.set(ALL)
+        self.missing_var.set(False)
+        self.text_var.set("")
+
+    def apply_qty(self):
+        q = self.app.parse_qty(self.qty_var.get())
+        if q is None or q == self.item["qty"]:
+            return
+        self.app.reanalyze(self, q)
+
+    # ---- filtre
+    def filters_active(self):
+        return (self.cat_var.get() != ALL or self.det_var.get() != ALL or self.missing_var.get()
+                or bool(self.text_var.get().strip()))
+
+    def match(self, pid, is_leaf):
+        c = self.an.cls[pid]
+        cat = self.cat_var.get()
+        if cat == CHECK and not c["kontrol"]:
+            return False
+        if cat == ASM and is_leaf:
+            return False
+        if cat not in (ALL, CHECK, ASM) and c["kategori"] != cat:
+            return False
+        det = self.det_var.get()
+        if det != ALL and self.detail.get(pid, "").split(" L")[0] != det:
+            return False
+        if self.missing_var.get() and pid not in self.missing:
+            return False
+        q = siniflandirma.norm(self.text_var.get().strip())
+        if q:
+            r = self.an.agg[pid]["r"]
+            hay = siniflandirma.norm(" ".join([r["code"], r["name"], self.detail.get(pid, ""), c["neden"]]))
+            if q not in hay:
+                return False
+        return True
+
+    # ---- satırlar
     def _files_text(self, pid):
         fn = self.an.file_names(pid)
         return " ".join(f"{f}✓" for f in core.FOLDERS if fn.get(f))
 
-    def _values(self, pid, qty, total, parents=None):
-        a = self.an.agg[pid]
-        r, c = a["r"], self.an.cls[pid]
-        plate = self.an.plate(pid)
-        vals = [r["name"], core.fmt_qty(qty), core.fmt_qty(total), r["uom"], c["kategori"],
-                plate[2] if plate else ("Belirsiz" if c["kategori"] == "Sac" else ""),
-                self._files_text(pid)]
-        if parents is not None:
-            vals.append(", ".join(parents))
-        vals.append(f"⚠ {c['neden']}" if c["kontrol"] else "")
-        return vals
+    def _values(self, pid, qty, total, parents):
+        r, c = self.an.agg[pid]["r"], self.an.cls[pid]
+        return [r["name"], core.fmt_qty(qty), core.fmt_qty(total), r["uom"], c["kategori"],
+                self.detail.get(pid, ""), self._files_text(pid), ", ".join(parents),
+                f"⚠ {c['neden']}" if c["kontrol"] else ""]
 
-    def _tags(self, pid, is_leaf):
-        c = self.an.cls[pid]
-        return ("asm",) if not is_leaf else (("check",) if c["kontrol"] else ())
+    def _tags(self, pid, level, is_leaf, dim=False):
+        tags = ["part" if is_leaf else f"asm{min(level, len(core.ASM_LEVEL_COLORS) - 1)}"]
+        if dim:
+            tags.append("dim")
+        return tags
 
     def _image(self, pid):
         return self.thumbs.get(pid, self.an.images.get(pid)) or ""
 
+    def refill(self):
+        tv = self.tv
+        tv.delete(*tv.get_children())
+        tv.pid_of = {}
+        flat = self.mode.get() == "flat"
+        tv["displaycolumns"] = [c for c in self.COLS if c != ("miktar" if flat else "montajlar")]
+        (self.fill_flat if flat else self.fill_tree)()
+
     def fill_tree(self):
-        tv = self.tree
-        stack = {}
-        for i, row in enumerate(self.an.rows):
-            parent = stack.get(row["level"] - 1, "")
+        tv, rows = self.tv, self.an.rows
+        active = self.filters_active()
+        show = set(range(len(rows))) if not active else set()
+        hit = set()
+        if active:
+            stack = {}
+            for i, row in enumerate(rows):
+                stack[row["level"]] = i
+                if self.match(row["pid"], row["is_leaf"]):
+                    hit.add(i)
+                    show.update(stack[lv] for lv in range(row["level"] + 1))
+        parents, n, total = {}, 0, 0.0
+        for i, row in enumerate(rows):
+            if i not in show:
+                continue
+            parent = parents.get(row["level"] - 1, "")
             iid = f"r{i}"
-            kw = {"image": self._image(row["pid"])} if self._image(row["pid"]) else {}
+            img = self._image(row["pid"])
             tv.insert(parent, "end", iid=iid, text=" " + (row["code"] or row["name"]),
-                      values=self._values(row["pid"], row["qty"], row["total"]),
-                      tags=self._tags(row["pid"], row["is_leaf"]), open=row["level"] < 2, **kw)
+                      values=self._values(row["pid"], row["qty"], row["total"], []),
+                      tags=self._tags(row["pid"], row["level"], row["is_leaf"], active and i not in hit),
+                      open=active or row["level"] < 2, **({"image": img} if img else {}))
             tv.pid_of[iid] = row["pid"]
-            stack[row["level"]] = iid
+            parents[row["level"]] = iid
+            if row["is_leaf"] and (not active or i in hit):
+                n += 1
+                total += row["total"]
+        self.count_var.set(f"{n} parça satırı, toplam {core.fmt_qty(total)}")
 
     def fill_flat(self):
-        tv = self.flat
-        tv.delete(*tv.get_children())
-        tv.pid_of.clear()
-        flt = self.filter_var.get()
-        pflt = self.plate_var.get()
-        q = siniflandirma.norm(self.search_var.get().strip())
+        tv, an = self.tv, self.an
+        include_asm = self.cat_var.get() == ASM or self.missing_var.get()
         n, total = 0, 0.0
-        for pid in self.an.leaf_pids():
-            c = self.an.cls[pid]
-            if flt == "⚠ Kontrol gereken" and not c["kontrol"]:
+        for pid, a in an.agg.items():
+            r = a["r"]
+            if pid == an.pid or (not r["is_leaf"] and not include_asm):
                 continue
-            if flt not in ("Tümü", "⚠ Kontrol gereken") and c["kategori"] != flt:
+            if not self.match(pid, r["is_leaf"]):
                 continue
-            plate = self.an.plate(pid)
-            if pflt != "Tümü" and (not plate or plate[2] != pflt):
-                continue
-            a = self.an.agg[pid]
-            if q and q not in siniflandirma.norm(" ".join([a["r"]["code"], a["r"]["name"],
-                                                            plate[2] if plate else "", c["neden"]])):
-                continue
-            n += 1
-            total += a["total"]
             iid = f"p{pid}"
-            kw = {"image": self._image(pid)} if self._image(pid) else {}
-            tv.insert("", "end", iid=iid, text=" " + (a["r"]["code"] or a["r"]["name"]),
+            img = self._image(pid)
+            tv.insert("", "end", iid=iid, text=" " + (r["code"] or r["name"]),
                       values=self._values(pid, a["total"], a["total"], a["parents"]),
-                      tags=self._tags(pid, True), **kw)
+                      tags=self._tags(pid, r["level"], r["is_leaf"]), **({"image": img} if img else {}))
             tv.pid_of[iid] = pid
+            if r["is_leaf"]:
+                n += 1
+                total += a["total"]
         self.count_var.set(f"{n} kalem, toplam {core.fmt_qty(total)}")
 
-    def sort(self, tv, col):
+    def sort(self, col):
+        tv = self.tv
         rev = getattr(tv, "_sort", None) == (col, False)
         tv._sort = (col, rev)
 
@@ -724,49 +1011,48 @@ class PreviewWindow(tk.Toplevel):
             except ValueError:
                 return (1, v.lower())
         for parent in {tv.parent(i) for i in tv.pid_of}:
-            kids = sorted(tv.get_children(parent), key=key, reverse=rev)
-            for idx, iid in enumerate(kids):
+            for idx, iid in enumerate(sorted(tv.get_children(parent), key=key, reverse=rev)):
                 tv.move(iid, parent, idx)
 
     def set_thumb_size(self, size):
         self.thumbs = Thumbs(size)
-        for tv in (self.tree, self.flat):
-            for iid, pid in tv.pid_of.items():
-                tv.item(iid, image=self._image(pid))
+        for iid, pid in self.tv.pid_of.items():
+            self.tv.item(iid, image=self._image(pid))
+
+    def set_images(self, images):
+        self.an.images = images
+        self.set_thumb_size(self.app.thumb_size)
 
     # ---- eylemler
-    def click(self, tv, event):
-        if on_image(tv, event):
-            iid = tv.identify_row(event.y)
-            if iid in tv.pid_of:
-                self.show_image(tv.pid_of[iid])
+    def click(self, event):
+        if on_image(self.tv, event):
+            iid = self.tv.identify_row(event.y)
+            if iid in self.tv.pid_of:
+                self.show_image(self.tv.pid_of[iid])
 
     def show_image(self, pid):
         r = self.an.agg[pid]["r"]
         ImageViewer(self.app, pid, f"{r['code']}  {r['name']}", self.an.images.get(pid))
 
-    def open_item(self, tv, iid):
-        pid = tv.pid_of.get(iid)
+    def open_item(self, iid):
+        pid = self.tv.pid_of.get(iid)
         if pid:
             webbrowser.open(self.an.link(pid))
 
-    def open_selected(self):
-        for tv in (self.tree, self.flat):
-            sel = tv.selection()
-            if sel and tv.winfo_ismapped():
-                return self.open_item(tv, sel[0])
-
-    def menu(self, tv, event):
-        iid = tv.identify_row(event.y)
+    def menu(self, event):
+        iid = self.tv.identify_row(event.y)
         if not iid:
             return
-        tv.selection_set(iid)
-        pid = tv.pid_of.get(iid)
+        self.tv.selection_set(iid)
+        pid = self.tv.pid_of.get(iid)
         r = self.an.agg[pid]["r"]
         m = tk.Menu(self, tearoff=0)
-        m.add_command(label="Odoo'da Aç", command=lambda: self.open_item(tv, iid))
+        m.add_command(label="Odoo'da Aç", command=lambda: self.open_item(iid))
         if self.an.images.get(pid):
             m.add_command(label="Görseli Büyüt", command=lambda: self.show_image(pid))
+        if not r["is_leaf"] and pid != self.an.pid:
+            m.add_command(label="Yeni Sekmede Aç", command=lambda: self.app.fetch(r["code"], self.item["qty"]))
+        m.add_separator()
         m.add_command(label="İç Referansı Kopyala", command=lambda: self.copy(r["code"]))
         m.add_command(label="Ürün Adını Kopyala", command=lambda: self.copy(r["name"]))
         m.tk_popup(event.x_root, event.y_root)
@@ -780,8 +1066,6 @@ class PreviewWindow(tk.Toplevel):
 #  Ana pencere
 # --------------------------------------------------------------------------- #
 class App:
-    STATUS_READY, STATUS_PREVIEWED = "Hazır", "Önizlendi"
-
     def __init__(self, root):
         self.root = root
         self.cfg = load_config()
@@ -790,140 +1074,166 @@ class App:
         self.stop_flag = threading.Event()
         self.last_outdir = None
         self.odoo = None
-        self.items = {}                       # iid -> liste kaydı
+        self.odoo_cfg = None
+        self.tabs = []
         self.thumb_size = int(self.cfg.get("thumb_size") or 32)
-        self.thumbs = Thumbs(self.thumb_size)
-        self.large_images = {}                # pid -> image_1024 baytları
-        self.previews = []
+        self.large_images = {}
+        self._tips = []
+        self._hints = []
 
         root.title(APP_NAME)
-        root.geometry("980x760")
-        root.minsize(820, 640)
+        root.geometry("1400x820")
+        root.minsize(1100, 640)
         ttk.Style().configure("Thumb.Treeview", rowheight=row_height(self.thumb_size))
-        main = ttk.Frame(root, padding=12)
-        main.pack(fill="both", expand=True)
-        main.columnconfigure(0, weight=1)
 
-        # --- Ekle
-        top = ttk.LabelFrame(main, text=" Ürün Ağacı Ekle ", padding=10)
-        top.grid(row=0, column=0, sticky="we")
-        top.columnconfigure(0, weight=1)
-        ttk.Label(top, text="İç referans veya Odoo ürün / ürün ağacı bağlantısı:").grid(
-            row=0, column=0, columnspan=5, sticky="w")
+        pw = ttk.PanedWindow(root, orient="horizontal")
+        pw.pack(fill="both", expand=True)
+        left = ttk.Frame(pw, padding=10, width=330)
+        right = ttk.Frame(pw, padding=(4, 10, 10, 10))
+        pw.add(left, weight=0)
+        pw.add(right, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        # --- giriş
+        g = ttk.LabelFrame(left, text=" Ürün Ağacı ", padding=8)
+        g.grid(row=0, column=0, sticky="we")
+        g.columnconfigure(0, weight=1)
+        self.hint(g, "Montajın iç referansını veya Odoo bağlantısını yazıp Getir'e basın.", row=0)
         self.input_var = tk.StringVar()
-        ent = ttk.Entry(top, textvariable=self.input_var, font=("Segoe UI", 11))
-        ent.grid(row=1, column=0, sticky="we", pady=(4, 0), ipady=3)
-        ent.bind("<Return>", lambda e: self.add_item())
+        ent = ttk.Entry(g, textvariable=self.input_var, font=("Segoe UI", 11))
+        ent.grid(row=1, column=0, sticky="we", ipady=2)
+        ent.bind("<Return>", lambda e: self.fetch())
         ent.focus_set()
-        ttk.Label(top, text="Miktar:").grid(row=1, column=1, padx=(10, 4), pady=(4, 0))
+        self.tip(ent, TIPS["input"])
+        self.get_btn = ttk.Button(g, text="Getir", width=8, command=self.fetch)
+        self.get_btn.grid(row=1, column=1, padx=(6, 0))
+        self.tip(self.get_btn, TIPS["getir"])
+        qf = ttk.Frame(g)
+        qf.grid(row=2, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        ql = ttk.Label(qf, text="Miktar:")
+        ql.pack(side="left")
         self.qty_var = tk.StringVar(value="1")
-        ttk.Spinbox(top, from_=1, to=10000, textvariable=self.qty_var, width=6).grid(
-            row=1, column=2, pady=(4, 0))
-        ttk.Button(top, text="Yapıştır", command=self.paste).grid(row=1, column=3, padx=(8, 0), pady=(4, 0))
-        self.add_btn = ttk.Button(top, text="Listeye Ekle", command=self.add_item)
-        self.add_btn.grid(row=1, column=4, padx=(6, 0), pady=(4, 0))
+        qs = ttk.Spinbox(qf, from_=1, to=10000, textvariable=self.qty_var, width=6)
+        qs.pack(side="left", padx=4)
+        qs.bind("<Return>", lambda e: self.fetch())
+        for w in (ql, qs):
+            self.tip(w, TIPS["qty"])
+        pb = ttk.Button(qf, text="Yapıştır", command=self.paste)
+        pb.pack(side="right")
+        self.tip(pb, TIPS["paste"])
 
-        # --- Liste
-        lst = ttk.LabelFrame(main, text=" İndirme Listesi ", padding=10)
-        lst.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
-        lst.columnconfigure(0, weight=1)
-        lst.rowconfigure(0, weight=1)
-        self.list = ttk.Treeview(lst, columns=("ad", "adet", "durum"), style="Thumb.Treeview",
-                                 show=("tree", "headings"), selectmode="extended", height=6)
-        self.list.heading("#0", text="İç Referans")
-        self.list.column("#0", width=200, stretch=False)
-        for c, t, w, st in [("ad", "Ürün Adı", 360, True), ("adet", "Miktar", 60, False),
-                            ("durum", "Durum", 240, False)]:
-            self.list.heading(c, text=t)
-            self.list.column(c, width=w, stretch=st, anchor="center" if c == "adet" else "w")
-        self.list.tag_configure("err", foreground="#b91c1c")
-        self.list.tag_configure("ok", foreground="#15803d")
-        ys = ttk.Scrollbar(lst, orient="vertical", command=self.list.yview)
-        self.list.configure(yscrollcommand=ys.set)
-        self.list.grid(row=0, column=0, sticky="nsew")
-        ys.grid(row=0, column=1, sticky="ns")
-        self.list.bind("<Double-1>", self.on_list_double)
-        self.list.bind("<Button-1>", self.on_list_click, add="+")
-        self.list.bind("<Button-3>", self.list_menu)
-        self.list.bind("<Delete>", lambda e: self.remove_items())
-        bind_zoom(self.list, self)
-        lb = ttk.Frame(lst)
-        lb.grid(row=1, column=0, columnspan=2, sticky="we", pady=(8, 0))
-        self.preview_btn = ttk.Button(lb, text="Önizle", command=self.preview)
-        self.preview_btn.pack(side="left")
-        ttk.Button(lb, text="Odoo'da Aç", command=self.open_in_odoo).pack(side="left", padx=6)
-        ttk.Button(lb, text="Miktar...", command=self.edit_qty).pack(side="left")
-        ttk.Button(lb, text="Kaldır", command=self.remove_items).pack(side="left", padx=6)
-        ttk.Button(lb, text="Temizle", command=self.clear_items).pack(side="left")
-        self.size_var = tk.StringVar(value=str(self.thumb_size))
-        size_cb = ttk.Combobox(lb, textvariable=self.size_var, values=[str(x) for x in THUMB_SIZES],
-                               state="readonly", width=4)
-        size_cb.pack(side="right")
-        size_cb.bind("<<ComboboxSelected>>", lambda e: self.set_thumb_size(int(self.size_var.get())))
-        ttk.Label(lb, text="Görsel boyutu (px):").pack(side="right", padx=(0, 4))
-
-        # --- Seçimler
-        sel = ttk.LabelFrame(main, text=" Çıktılar ve Seçenekler ", padding=10)
-        sel.grid(row=2, column=0, sticky="we", pady=(10, 0))
-        self.want = {}
-        for i, (key, text) in enumerate([("want_bom", "BOM Listesi (Excel)"), ("want_pdf", "PDF"),
-                                         ("want_dxf", "DXF"), ("want_igs", "IGS")]):
-            v = tk.BooleanVar(value=self.cfg.get(key, True))
-            ttk.Checkbutton(sel, text=text, variable=v).grid(row=0, column=i, sticky="w", padx=(0, 18))
-            self.want[key] = v
-        self.dxf_qty = tk.BooleanVar(value=self.cfg.get("dxf_qty", True))
-        self.images = tk.BooleanVar(value=self.cfg.get("images", False) and gorsel.available())
-        self.combined = tk.BooleanVar(value=self.cfg.get("combined", True))
-        self.dxf_by_plate = tk.BooleanVar(value=self.cfg.get("dxf_by_plate", True))
-        ttk.Checkbutton(sel, text="DXF dosya adındaki adedi güncelle",
-                        variable=self.dxf_qty).grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
-        ttk.Checkbutton(sel, text="DXF dosyalarını plaka klasörlerine ayır (malzeme-kalınlık)",
-                        variable=self.dxf_by_plate).grid(row=2, column=0, columnspan=4, sticky="w")
-        img_cb = ttk.Checkbutton(sel, text="Ürün görselleri (liste, önizleme, Excel) — işlem süresini uzatır",
-                                 variable=self.images)
-        img_cb.grid(row=3, column=0, columnspan=4, sticky="w")
+        # --- seçenekler
+        o = ttk.LabelFrame(left, text=" Çıktılar ve Seçenekler ", padding=8)
+        o.grid(row=1, column=0, sticky="we", pady=(10, 0))
+        self.hint(o, "İndirilecek dosyalar ve ek özellikler. Varsayılan: tümü açık.", row=0)
+        self.opts = {}
+        for i, (key, text) in enumerate(OPTIONS, 1):
+            v = tk.BooleanVar(value=bool(self.cfg.get(key, True)))
+            cb = ttk.Checkbutton(o, text=text, variable=v)
+            cb.grid(row=i, column=0, sticky="w")
+            self.tip(cb, TIPS[key])
+            self.opts[key] = v
         if not gorsel.available():
-            img_cb.config(state="disabled", text=img_cb.cget("text") + "  [Pillow yok]")
-        ttk.Checkbutton(sel, text="Toplu liste (birden fazla ürün ağacı için birleşik Excel)",
-                        variable=self.combined).grid(row=4, column=0, columnspan=4, sticky="w")
+            self.opts["images"].set(False)
+        self.opts["images"].trace_add("write", lambda *a: self.on_images_toggled())
+        sf = ttk.Frame(o)
+        sf.grid(row=len(OPTIONS) + 1, column=0, sticky="w", pady=(6, 0))
+        sl = ttk.Label(sf, text="Görsel boyutu (px):")
+        sl.pack(side="left")
+        self.size_var = tk.StringVar(value=str(self.thumb_size))
+        size_cb = ttk.Combobox(sf, textvariable=self.size_var, values=[str(x) for x in THUMB_SIZES],
+                               state="readonly", width=4)
+        size_cb.pack(side="left", padx=4)
+        size_cb.bind("<<ComboboxSelected>>", lambda e: self.set_thumb_size(int(self.size_var.get())))
+        for w in (sl, size_cb):
+            self.tip(w, TIPS["thumb"])
 
-        # --- Kayıt yeri
-        out = ttk.LabelFrame(main, text=" Kayıt Konumu ", padding=10)
-        out.grid(row=3, column=0, sticky="we", pady=(10, 0))
-        out.columnconfigure(0, weight=1)
+        # --- kayıt konumu
+        k = ttk.LabelFrame(left, text=" Kayıt Konumu ", padding=8)
+        k.grid(row=2, column=0, sticky="we", pady=(10, 0))
+        k.columnconfigure(0, weight=1)
+        self.hint(k, "Her montaj: <konum>\\<iç referans>\\PDF, DXF, IGS", row=0, columnspan=2)
         self.dir_var = tk.StringVar(value=self.cfg.get("export_dir") or default_export_dir())
-        ttk.Entry(out, textvariable=self.dir_var).grid(row=0, column=0, sticky="we")
-        ttk.Button(out, text="Değiştir...", command=self.choose_dir).grid(row=0, column=1, padx=(6, 0))
-        ttk.Label(out, text="<kayıt konumu>\\<iç referans>\\PDF | DXF\\<malzeme-kalınlık> | IGS",
-                  foreground="#777").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        de = ttk.Entry(k, textvariable=self.dir_var)
+        de.grid(row=1, column=0, sticky="we")
+        self.tip(de, TIPS["export_dir"])
+        ttk.Button(k, text="Değiştir...", command=self.choose_dir).grid(row=1, column=1, padx=(6, 0))
 
-        # --- Butonlar
-        btns = ttk.Frame(main)
-        btns.grid(row=4, column=0, sticky="we", pady=(12, 0))
-        self.go_btn = ttk.Button(btns, text="Tümünü İndir", command=self.download_all, width=16)
-        self.go_btn.pack(side="left")
-        self.stop_btn = ttk.Button(btns, text="İptal", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=6)
-        self.open_btn = ttk.Button(btns, text="Klasörü Aç", state="disabled",
+        # --- indirme
+        d = ttk.Frame(left)
+        d.grid(row=3, column=0, sticky="we", pady=(12, 0))
+        d.columnconfigure(0, weight=1)
+        d.columnconfigure(1, weight=1)
+        self.dl_tab_btn = ttk.Button(d, text="Bu Sekmeyi İndir", command=lambda: self.download(False))
+        self.dl_tab_btn.grid(row=0, column=0, sticky="we", padx=(0, 3))
+        self.tip(self.dl_tab_btn, TIPS["dl_tab"])
+        self.dl_all_btn = ttk.Button(d, text="Tümünü İndir", command=lambda: self.download(True))
+        self.dl_all_btn.grid(row=0, column=1, sticky="we", padx=(3, 0))
+        self.tip(self.dl_all_btn, TIPS["dl_all"])
+        self.stop_btn = ttk.Button(d, text="İptal", command=self.stop, state="disabled")
+        self.stop_btn.grid(row=1, column=0, sticky="we", padx=(0, 3), pady=(6, 0))
+        self.tip(self.stop_btn, TIPS["stop"])
+        self.open_btn = ttk.Button(d, text="Klasörü Aç", state="disabled",
                                    command=lambda: open_folder(self.last_outdir))
-        self.open_btn.pack(side="left")
-        ttk.Button(btns, text="Ayarlar", command=lambda: SettingsDialog(self)).pack(side="right")
+        self.open_btn.grid(row=1, column=1, sticky="we", padx=(3, 0), pady=(6, 0))
+        self.tip(self.open_btn, TIPS["open_dir"])
 
-        # --- İlerleme + günlük
-        self.pbar = ttk.Progressbar(main, mode="determinate")
-        self.pbar.grid(row=5, column=0, sticky="we", pady=(12, 2))
+        self.pbar = ttk.Progressbar(left, mode="determinate")
+        self.pbar.grid(row=4, column=0, sticky="we", pady=(12, 2))
         self.status = tk.StringVar(value="Hazır.")
-        ttk.Label(main, textvariable=self.status).grid(row=6, column=0, sticky="w")
-        self.logbox = ScrolledText(main, height=8, state="disabled", font=("Consolas", 9), wrap="none")
-        self.logbox.grid(row=7, column=0, sticky="nsew", pady=(6, 0))
-        main.rowconfigure(1, weight=2)
-        main.rowconfigure(7, weight=1)
+        ttk.Label(left, textvariable=self.status, wraplength=300).grid(row=5, column=0, sticky="w")
+        self.logbox = ScrolledText(left, height=6, width=36, state="disabled", font=("Consolas", 8), wrap="none")
+        self.logbox.grid(row=6, column=0, sticky="nsew", pady=(6, 0))
+        left.rowconfigure(6, weight=1)
+        sb = ttk.Button(left, text="Ayarlar", command=lambda: SettingsDialog(self))
+        sb.grid(row=7, column=0, sticky="e", pady=(8, 0))
+        self.tip(sb, TIPS["settings"])
 
+        # --- sekmeler
+        self.nb = ttk.Notebook(right)
+        self.nb.pack(fill="both", expand=True)
+        self.tip(self.nb, TIPS["notebook"])
+        self.nb.bind("<Button-3>", self.tab_menu)
+        self.nb.bind("<Button-2>", self.tab_middle)
+        self.empty = ttk.Frame(self.nb, padding=30)
+        ttk.Label(self.empty, text="Soldaki kutuya montajın iç referansını yazıp Getir'e basın.\n"
+                                   "Her montaj ayrı sekmede açılır.", foreground="#666",
+                  font=("Segoe UI", 11), justify="left").pack(anchor="nw")
+        self.nb.add(self.empty, text="  Başlangıç  ")
+
+        self.apply_tips()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.poll)
         if not (self.cfg.get("url") and self.cfg.get("user") and self.cfg.get("key")):
             self.log("Bağlantı ayarları eksik: Ayarlar.")
             root.after(300, lambda: SettingsDialog(self))
+
+    # ------------------------------------------------------------------ ipuçları
+    def tip(self, widget, text):
+        self._tips.append(Tooltip(self, widget, text))
+
+    def hint(self, parent, text, row, column=0, columnspan=2):
+        lab = ttk.Label(parent, text=text, foreground="#777", wraplength=290, justify="left")
+        lab.grid(row=row, column=column, columnspan=columnspan, sticky="w", pady=(0, 4))
+        self._hints.append(lab)
+        return lab
+
+    def apply_tips(self):
+        on = self.cfg.get("tips", True)
+        for lab in self._hints:
+            if on:
+                lab.grid()
+            else:
+                lab.grid_remove()
+
+    def on_rules_saved(self):
+        self.log("Sınıf kuralları kaydedildi.")
+        if self.tabs:
+            c = load_classifier()
+            for t in self.tabs:
+                t.an.classifier = c
+                t.an.classify_all()
+                t.set_analysis(t.an)
 
     # ------------------------------------------------------------------ yardımcılar
     def log(self, msg):
@@ -944,23 +1254,34 @@ class App:
         if d:
             self.dir_var.set(os.path.normpath(d))
 
+    def opt(self, key):
+        return bool(self.opts[key].get())
+
     def remember_choices(self):
-        for k, v in self.want.items():
+        for k, v in self.opts.items():
             self.cfg[k] = v.get()
-        self.cfg.update(dxf_qty=self.dxf_qty.get(), dxf_by_plate=self.dxf_by_plate.get(),
-                        images=self.images.get(), thumb_size=self.thumb_size,
-                        combined=self.combined.get(), export_dir=self.dir_var.get().strip())
+        self.cfg.update(thumb_size=self.thumb_size, export_dir=self.dir_var.get().strip())
         try:
             save_config(self.cfg)
         except OSError:
             pass
+
+    def parse_qty(self, text):
+        try:
+            q = float(str(text).replace(",", "."))
+            if q <= 0:
+                raise ValueError
+            return q
+        except ValueError:
+            messagebox.showwarning(APP_NAME, "Miktar pozitif bir sayı olmalı.")
+            return None
 
     def busy(self):
         return bool(self.worker and self.worker.is_alive())
 
     def set_running(self, running):
         state = "disabled" if running else "normal"
-        for b in (self.go_btn, self.add_btn, self.preview_btn):
+        for b in (self.get_btn, self.dl_tab_btn, self.dl_all_btn):
             b.config(state=state)
         self.stop_btn.config(state="normal" if running else "disabled")
 
@@ -977,9 +1298,10 @@ class App:
         def wrapper():
             put = self.q.put
             try:
-                if self.odoo is None or self.odoo_cfg != (cfg.get("url"), cfg.get("db"), cfg.get("user")):
+                key = (cfg.get("url"), cfg.get("db"), cfg.get("user"))
+                if self.odoo is None or self.odoo_cfg != key:
                     self.odoo = connect(cfg)
-                    self.odoo_cfg = (cfg.get("url"), cfg.get("db"), cfg.get("user"))
+                    self.odoo_cfg = key
                     put(("log", f"Bağlandı: {self.odoo.url}  (veritabanı: {self.odoo.db})"))
                 fn(put)
             except core.ExportError as e:
@@ -989,130 +1311,119 @@ class App:
                 put(("error", f"Beklenmeyen hata: {type(e).__name__}: {e}"))
             finally:
                 put(("idle", None))
-        self.odoo_cfg = getattr(self, "odoo_cfg", None)
         self.worker = threading.Thread(target=wrapper, daemon=True)
         self.worker.start()
         return True
 
-    def ask_main(self, title, question):
-        ev, box = threading.Event(), {}
-        self.q.put(("ask", (title, question, ev, box)))
-        ev.wait()
-        return box.get("answer")
+    def current_tab(self):
+        sel = self.nb.select()
+        return next((t for t in self.tabs if str(t) == sel), None)
 
-    def selected(self, single=False):
-        sel = [i for i in self.list.selection() if i in self.items]
-        if not sel and len(self.items) == 1:
-            sel = list(self.items)
-        if single:
-            return sel[0] if sel else None
-        return sel
+    # ------------------------------------------------------------------ getir
+    def _analyze(self, put, pid, label, qty, bom):
+        extra = self.cfg.get("extra_field", "").strip()
+        return core.analyze(self.odoo, pid, label, qty, extra_fields=[extra] if extra else [],
+                            forced_bom=bom, classifier=load_classifier(), images=self.opt("images"),
+                            image_cache=image_cache_dir(), log=lambda m: put(("log", m)),
+                            should_stop=self.stop_flag.is_set)
 
-    def set_status(self, iid, text, tag=None):
-        if iid in self.items and self.list.exists(iid):
-            self.items[iid]["status"] = text
-            self.list.set(iid, "durum", text)
-            self.list.item(iid, tags=(tag,) if tag else ())
-
-    # ------------------------------------------------------------------ liste
-    def parse_qty(self, text):
-        try:
-            q = float(str(text).replace(",", "."))
-            if q <= 0:
-                raise ValueError
-            return q
-        except ValueError:
-            messagebox.showwarning(APP_NAME, "Miktar pozitif bir sayı olmalı.")
-            return None
-
-    def add_item(self):
-        text = self.input_var.get().strip()
+    def fetch(self, text=None, qty=None):
+        text = (text if text is not None else self.input_var.get()).strip()
         if not text:
             messagebox.showwarning(APP_NAME, "İç referans veya bağlantı girilmedi.")
             return
-        qty = self.parse_qty(self.qty_var.get())
+        qty = qty if qty is not None else self.parse_qty(self.qty_var.get())
         if qty is None:
             return
-        want_img = self.images.get()
 
         def work(put):
             pid, label, bom, warn = core.resolve_input(self.odoo, text)
+            for t in self.tabs:
+                if t.item["pid"] == pid and t.item["bom"] == bom and t.item["qty"] == qty:
+                    put(("select_tab", t))
+                    return
             p = self.odoo.read("product.product", [pid], ["name", "product_tmpl_id"])[0]
-            raw = None
-            if want_img:
-                raw = gorsel.fetch_images(self.odoo, [pid], image_cache_dir(), log=lambda m: None).get(pid)
-            put(("added", dict(pid=pid, label=label, bom=bom, warn=warn, name=p["name"],
-                               tmpl_id=core.m2o_id(p["product_tmpl_id"]), qty=qty, raw=raw)))
-        self.run_bg(work, f"'{text}' aranıyor...")
+            an = self._analyze(put, pid, label, qty, bom)
+            put(("fetched", dict(pid=pid, label=label, bom=bom, warn=warn, name=p["name"], qty=qty,
+                                 url=gorsel.odoo_product_url(self.odoo.url, core.m2o_id(p["product_tmpl_id"])),
+                                 analysis=an)))
+        self.run_bg(work, f"'{text}' okunuyor...")
 
-    def on_added(self, d):
-        for iid, it in self.items.items():
-            if it["pid"] == d["pid"] and it["bom"] == d["bom"]:
-                self.list.selection_set(iid)
-                self.list.see(iid)
-                self.status.set(f"{d['label']} listede mevcut.")
-                return
-        iid = f"i{d['pid']}_{len(self.items)}"
-        d.update(status=self.STATUS_READY, analysis=None,
-                 url=gorsel.odoo_product_url(self.odoo.url, d["tmpl_id"]))
-        self.items[iid] = d
-        img = self.thumbs.get(d["pid"], d.get("raw"))
-        self.list.insert("", "end", iid=iid, text=" " + d["label"],
-                         values=(d["name"], core.fmt_qty(d["qty"]), d["status"]),
-                         **({"image": img} if img else {}))
-        self.list.selection_set(iid)
-        self.list.see(iid)
+    def on_fetched(self, item):
+        if self.empty is not None:
+            self.nb.forget(self.empty)
+            self.empty.destroy()
+            self.empty = None
+        tab = BomTab(self, self.nb, item)
+        self.tabs.append(tab)
+        self.nb.add(tab, text=tab.tab_text())
+        self.nb.select(tab)
         self.input_var.set("")
-        msg = f"Eklendi: {d['label']}  {d['name']}  x{core.fmt_qty(d['qty'])}"
-        self.log(msg + (f"   UYARI: {d['warn']}" if d["warn"] else ""))
+        an = item["analysis"]
+        n = sum(v["kontrol"] for v in an.category_stats().values())
+        msg = f"{item['label']}: {len(an.leaf_pids())} parça" + (f", ⚠ {n}" if n else "")
+        self.log("Açıldı: " + msg + (f"   UYARI: {item['warn']}" if item["warn"] else ""))
         self.status.set(msg)
 
-    def on_list_double(self, event):
-        iid = self.list.identify_row(event.y)
-        if not iid:
+    def reanalyze(self, tab, qty):
+        it = tab.item
+
+        def work(put):
+            put(("reanalyzed", (tab, qty, self._analyze(put, it["pid"], it["label"], qty, it["bom"]))))
+        self.run_bg(work, f"{it['label']} yeniden hesaplanıyor...")
+
+    def on_images_toggled(self):
+        if not self.opt("images") or not self.tabs:
             return
-        self.list.selection_set(iid)
-        if self.list.identify_column(event.x) == "#2":      # Adet sütunu
-            self.edit_qty()
-        else:
-            self.preview()
-
-    def on_list_click(self, event):
-        if on_image(self.list, event):
-            iid = self.list.identify_row(event.y)
-            if iid in self.items:
-                self.show_image(iid)
-
-    def show_image(self, iid):
-        it = self.items[iid]
-        ImageViewer(self, it["pid"], f"{it['label']}  {it['name']}", it.get("raw"))
-
-    def list_menu(self, event):
-        iid = self.list.identify_row(event.y)
-        if not iid:
+        todo = [t for t in self.tabs if not t.an.images]
+        if not todo:
             return
-        self.list.selection_set(iid)
+
+        def work(put):
+            for t in todo:
+                imgs = gorsel.fetch_images(self.odoo, list(t.an.agg), image_cache_dir(),
+                                           log=lambda m: put(("log", m)), should_stop=self.stop_flag.is_set)
+                put(("images", (t, imgs)))
+        self.run_bg(work, "Görseller yükleniyor...")
+
+    def close_tab(self, tab):
+        if tab in self.tabs:
+            self.tabs.remove(tab)
+            self.nb.forget(tab)
+            tab.destroy()
+
+    def _tab_at(self, event):
+        try:
+            idx = self.nb.index(f"@{event.x},{event.y}")
+        except tk.TclError:
+            return None
+        widget = self.nb.nametowidget(self.nb.tabs()[idx])
+        return widget if widget in self.tabs else None
+
+    def tab_menu(self, event):
+        tab = self._tab_at(event)
+        if not tab:
+            return
         m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label="Önizle", command=self.preview)
-        if self.items[iid].get("raw"):
-            m.add_command(label="Görseli Büyüt", command=lambda: self.show_image(iid))
-        m.add_command(label="Odoo'da Aç", command=self.open_in_odoo)
-        m.add_command(label="Miktar...", command=self.edit_qty)
-        m.add_command(label="Kaldır", command=self.remove_items)
+        m.add_command(label="Sekmeyi Kapat", command=lambda: self.close_tab(tab))
+        m.add_command(label="Diğer Sekmeleri Kapat",
+                      command=lambda: [self.close_tab(t) for t in list(self.tabs) if t is not tab])
+        m.add_command(label="Odoo'da Aç", command=lambda: webbrowser.open(tab.item["url"]))
         m.tk_popup(event.x_root, event.y_root)
 
-    # ------------------------------------------------------------------ görsel boyutu
+    def tab_middle(self, event):
+        tab = self._tab_at(event)
+        if tab:
+            self.close_tab(tab)
+
+    # ------------------------------------------------------------------ görsel
     def set_thumb_size(self, size):
         size = min(max(int(size), THUMB_SIZES[0]), THUMB_SIZES[-1])
         self.thumb_size = self.cfg["thumb_size"] = size
         self.size_var.set(str(size))
         ttk.Style().configure("Thumb.Treeview", rowheight=row_height(size))
-        self.thumbs = Thumbs(size)
-        for iid, it in self.items.items():
-            self.list.item(iid, image=self.thumbs.get(it["pid"], it.get("raw")) or "")
-        self.previews = [w for w in self.previews if w.winfo_exists()]
-        for w in self.previews:
-            w.set_thumb_size(size)
+        for t in self.tabs:
+            t.set_thumb_size(size)
 
     def zoom(self, step):
         sizes = THUMB_SIZES
@@ -1131,6 +1442,92 @@ class App:
             data = r[0].get("image_1024") if r else None
             put(("large", (pid, base64.b64decode(data) if data else None, callback)))
         self.run_bg(work, "Görsel yükleniyor...")
+
+    # ------------------------------------------------------------------ indirme
+    def download(self, all_tabs):
+        tabs = list(self.tabs) if all_tabs else [t for t in [self.current_tab()] if t]
+        if not tabs:
+            messagebox.showwarning(APP_NAME, "Açık ürün ağacı yok. Önce iç referans girip Getir'e basın.")
+            return
+        want = {n for k, n in [("want_pdf", "PDF"), ("want_dxf", "DXF"), ("want_igs", "IGS"),
+                               ("want_bom", "BOM")] if self.opt(k)}
+        if not want:
+            messagebox.showwarning(APP_NAME, "Çıktı seçilmedi.")
+            return
+        base = self.dir_var.get().strip()
+        if not base:
+            messagebox.showwarning(APP_NAME, "Kayıt konumu boş.")
+            return
+        self.remember_choices()
+        old = [t.item["label"] for t in tabs
+               if any(f in want and os.path.isdir(os.path.join(base, t.item["label"], f))
+                      and os.listdir(os.path.join(base, t.item["label"], f)) for f in core.FOLDERS)]
+        clean = False
+        if old:
+            if not messagebox.askyesno(
+                    "Mevcut klasörler",
+                    "Önceki indirme bulunan klasörler:\n  " + ", ".join(old) +
+                    "\n\nEvet: PDF/DXF/IGS klasörleri silinir ve yeniden indirilir\nHayır: iptal",
+                    icon="warning"):
+                return
+            clean = True
+        opts = dict(want=want, base=base, dxf_qty=self.opt("dxf_qty"), dxf_by_plate=self.opt("dxf_by_plate"),
+                    images=self.opt("images"), combined=self.opt("combined") and len(tabs) > 1 and "BOM" in want,
+                    extra=self.cfg.get("extra_field", "").strip(), clean=clean)
+        jobs = [(t, dict(t.item)) for t in tabs]
+        for t in tabs:
+            t.status_var.set("Sırada...")
+
+        def work(put):
+            classifier = load_classifier()
+            results, analyses, errors = [], [], []
+            for n, (tab, it) in enumerate(jobs, 1):
+                if self.stop_flag.is_set():
+                    put(("tab_status", (tab, "İptal edildi", None)))
+                    continue
+                put(("tab_status", (tab, "İndiriliyor...", None)))
+                put(("status", f"[{n}/{len(jobs)}] {it['label']} indiriliyor..."))
+                try:
+                    res = core.run_export(
+                        self.odoo, it["pid"], it["label"], os.path.join(opts["base"], it["label"]),
+                        opts["want"], it["qty"], dxf_qty=opts["dxf_qty"],
+                        extra_fields=[opts["extra"]] if opts["extra"] else [], clean=opts["clean"],
+                        forced_bom=it["bom"], log=lambda m: put(("log", m)),
+                        progress=lambda i, t, n=n: put(("progress", (n, len(jobs), i, t))),
+                        should_stop=self.stop_flag.is_set, analysis=it.get("analysis"),
+                        images=opts["images"], image_cache=image_cache_dir(), classifier=classifier,
+                        dxf_by_plate=opts["dxf_by_plate"])
+                    results.append((it["label"], res))
+                    analyses.append(res["analysis"])
+                    put(("tab_status", (tab, "İndirildi: " + self._summary(res), res)))
+                except core.ExportError as e:
+                    errors.append(f"{it['label']}: {e}")
+                    put(("tab_status", (tab, f"Hata: {e}", None)))
+                    put(("log", f"HATA [{it['label']}]: {e}"))
+            combined = None
+            if opts["combined"] and len(analyses) > 1:
+                import excel_rapor
+                combined = os.path.join(opts["base"], f"Toplu_Liste_{datetime.now():%Y%m%d_%H%M}.xlsx")
+                put(("log", "Toplu liste yazılıyor..."))
+                excel_rapor.write_combined_excel(combined, analyses, images=opts["images"])
+                put(("log", f"Toplu liste: {combined}"))
+            put(("done", dict(results=results, errors=errors, combined=combined, base=opts["base"])))
+        self.run_bg(work, "İndirme başlıyor...")
+
+    @staticmethod
+    def _summary(res):
+        st = res["stats"]
+        parts = [f"{st['parts_unique']} parça"] + [f"{n} {f}" for f, n in res["counts"].items() if n]
+        n_check = sum(v["kontrol"] for v in st.get("categories", {}).values())
+        if n_check:
+            parts.append(f"⚠{n_check}")
+        if st.get("missing_pdf"):
+            parts.append(f"eksik PDF {st['missing_pdf']}")
+        return ", ".join(parts)
+
+    def stop(self):
+        self.stop_flag.set()
+        self.status.set("İptal ediliyor...")
 
     # ------------------------------------------------------------------ güncelleme
     def check_update(self, parent=None):
@@ -1208,166 +1605,6 @@ class App:
         self.remember_choices()
         self.root.destroy()
 
-    def edit_qty(self):
-        iid = self.selected(single=True)
-        if not iid:
-            return
-        it = self.items[iid]
-        q = simpledialog.askfloat(APP_NAME, f"{it['label']} miktar:", initialvalue=it["qty"],
-                                  minvalue=0.0001, parent=self.root)
-        if q:
-            it["qty"] = q
-            it["analysis"] = None
-            self.list.set(iid, "adet", core.fmt_qty(q))
-            self.set_status(iid, self.STATUS_READY)
-
-    def remove_items(self):
-        if self.busy():
-            return
-        for iid in self.selected():
-            self.items.pop(iid, None)
-            self.list.delete(iid)
-
-    def clear_items(self):
-        if self.busy() or not self.items:
-            return
-        if messagebox.askyesno(APP_NAME, "Liste temizlensin mi?"):
-            self.items.clear()
-            self.list.delete(*self.list.get_children())
-
-    def open_in_odoo(self):
-        for iid in self.selected()[:5]:
-            webbrowser.open(self.items[iid]["url"])
-
-    # ------------------------------------------------------------------ önizleme
-    def preview(self):
-        iid = self.selected(single=True)
-        if not iid:
-            messagebox.showinfo(APP_NAME, "Listeden bir ürün ağacı seçin.")
-            return
-        it = self.items[iid]
-        an = it.get("analysis")
-        if an is not None and (an.images or not self.images.get()):
-            PreviewWindow(self, an)
-            return
-        want_img = self.images.get()
-        extra = self.cfg.get("extra_field", "").strip()
-
-        def work(put):
-            a = core.analyze(self.odoo, it["pid"], it["label"], it["qty"],
-                             extra_fields=[extra] if extra else [], forced_bom=it["bom"],
-                             classifier=load_classifier(), images=want_img,
-                             image_cache=image_cache_dir(), log=lambda m: put(("log", m)),
-                             should_stop=self.stop_flag.is_set)
-            put(("preview", (iid, a)))
-        self.set_status(iid, "Okunuyor…")
-        self.run_bg(work, f"{it['label']} okunuyor...")
-
-    def on_preview(self, iid, an):
-        if iid in self.items:
-            it = self.items[iid]
-            it["analysis"] = an
-            if not it.get("raw") and an.images.get(it["pid"]):
-                it["raw"] = an.images[it["pid"]]
-                self.list.item(iid, image=self.thumbs.get(it["pid"], it["raw"]) or "")
-            self.set_status(iid, self.STATUS_PREVIEWED)
-        n = sum(v["kontrol"] for v in an.category_stats().values())
-        self.status.set(f"{an.label}: {len(an.leaf_pids())} parça" + (f", ⚠ {n}" if n else ""))
-        PreviewWindow(self, an)
-
-    # ------------------------------------------------------------------ indirme
-    def download_all(self):
-        if not self.items:
-            messagebox.showwarning(APP_NAME, "İndirme listesi boş.")
-            return
-        want = {name for key, name in [("want_pdf", "PDF"), ("want_dxf", "DXF"),
-                                       ("want_igs", "IGS"), ("want_bom", "BOM")] if self.want[key].get()}
-        if not want:
-            messagebox.showwarning(APP_NAME, "Çıktı seçilmedi.")
-            return
-        base = self.dir_var.get().strip()
-        if not base:
-            messagebox.showwarning(APP_NAME, "Kayıt konumu boş.")
-            return
-        self.remember_choices()
-
-        jobs = [(iid, dict(self.items[iid])) for iid in self.list.get_children() if iid in self.items]
-        old = []
-        for _, it in jobs:
-            od = os.path.join(base, it["label"])
-            if any(f in want and os.path.isdir(os.path.join(od, f)) and os.listdir(os.path.join(od, f))
-                   for f in core.FOLDERS):
-                old.append(it["label"])
-        clean = False
-        if old:
-            if not messagebox.askyesno(
-                    "Mevcut klasörler",
-                    "Önceki indirme bulunan klasörler:\n  " + ", ".join(old) +
-                    "\n\nEvet: PDF/DXF/IGS klasörleri silinir ve yeniden indirilir\nHayır: iptal",
-                    icon="warning"):
-                return
-            clean = True
-
-        opts = dict(want=want, base=base, dxf_qty=self.dxf_qty.get(), dxf_by_plate=self.dxf_by_plate.get(),
-                    images=self.images.get(),
-                    combined=self.combined.get() and len(jobs) > 1 and "BOM" in want,
-                    extra=self.cfg.get("extra_field", "").strip(), clean=clean)
-        for iid, _ in jobs:
-            self.set_status(iid, "Sırada…")
-        self.logbox.config(state="normal")
-        self.logbox.delete("1.0", "end")
-        self.logbox.config(state="disabled")
-
-        def work(put):
-            classifier = load_classifier()
-            results, analyses, errors = [], [], []
-            for n, (iid, it) in enumerate(jobs, 1):
-                if self.stop_flag.is_set():
-                    put(("item", (iid, "İptal edildi", "err")))
-                    continue
-                put(("item", (iid, "İndiriliyor…", None)))
-                put(("status", f"[{n}/{len(jobs)}] {it['label']} indiriliyor..."))
-                try:
-                    res = core.run_export(
-                        self.odoo, it["pid"], it["label"], os.path.join(opts["base"], it["label"]),
-                        opts["want"], it["qty"], dxf_qty=opts["dxf_qty"],
-                        extra_fields=[opts["extra"]] if opts["extra"] else [], clean=opts["clean"],
-                        forced_bom=it["bom"], log=lambda m: put(("log", m)),
-                        progress=lambda i, t, n=n: put(("progress", (n, len(jobs), i, t))),
-                        should_stop=self.stop_flag.is_set, analysis=it.get("analysis"),
-                        images=opts["images"], image_cache=image_cache_dir(), classifier=classifier,
-                        dxf_by_plate=opts["dxf_by_plate"])
-                    results.append((it["label"], res))
-                    analyses.append(res["analysis"])
-                    put(("analysis", (iid, res["analysis"])))
-                    put(("item", (iid, "Tamamlandı: " + self._summary(res), "ok")))
-                except core.ExportError as e:
-                    errors.append(f"{it['label']}: {e}")
-                    put(("item", (iid, f"Hata: {e}", "err")))
-                    put(("log", f"HATA [{it['label']}]: {e}"))
-            combined = None
-            if opts["combined"] and len(analyses) > 1:
-                import excel_rapor
-                combined = os.path.join(opts["base"], f"Toplu_Liste_{datetime.now():%Y%m%d_%H%M}.xlsx")
-                put(("log", "Toplu liste yazılıyor..."))
-                excel_rapor.write_combined_excel(combined, analyses, images=opts["images"])
-                put(("log", f"Toplu liste: {combined}"))
-            put(("done", dict(results=results, errors=errors, combined=combined, base=opts["base"])))
-        self.run_bg(work, "İndirme başlıyor...")
-
-    @staticmethod
-    def _summary(res):
-        st = res["stats"]
-        parts = [f"{st['parts_unique']} parça"] + [f"{n} {f}" for f, n in res["counts"].items() if n]
-        n_check = sum(v["kontrol"] for v in st.get("categories", {}).values())
-        if n_check:
-            parts.append(f"⚠{n_check}")
-        return ", ".join(parts)
-
-    def stop(self):
-        self.stop_flag.set()
-        self.status.set("İptal ediliyor...")
-
     # ------------------------------------------------------------------ olay döngüsü
     def poll(self):
         try:
@@ -1382,10 +1619,34 @@ class App:
                     self.pbar.config(maximum=max(total_jobs * 100, 1),
                                      value=(n - 1) * 100 + (100 * i / max(t, 1)))
                     self.status.set(f"[{n}/{total_jobs}] dosya {i} / {t}")
-                elif kind == "ask":
-                    title, question, ev, box = data
-                    box["answer"] = messagebox.askyesno(title, question, icon="warning")
-                    ev.set()
+                elif kind == "fetched":
+                    self.on_fetched(data)
+                elif kind == "select_tab":
+                    self.nb.select(data)
+                    self.status.set(f"{data.item['label']} zaten açık.")
+                elif kind == "reanalyzed":
+                    tab, qty, an = data
+                    if tab in self.tabs:
+                        tab.item["qty"] = qty
+                        tab.last_result = None
+                        tab.set_analysis(an)
+                        self.nb.tab(tab, text=tab.tab_text())
+                    self.status.set("Hazır.")
+                elif kind == "images":
+                    tab, imgs = data
+                    if tab in self.tabs:
+                        tab.set_images(imgs)
+                    self.status.set("Hazır.")
+                elif kind == "tab_status":
+                    tab, text, res = data
+                    if tab in self.tabs:
+                        tab.status_var.set(text)
+                        if res:
+                            tab.last_result = res
+                            tab.item["analysis"] = res["analysis"]
+                            self.nb.tab(tab, text=tab.tab_text())
+                elif kind == "done":
+                    self.finish(data)
                 elif kind == "update_info":
                     self.on_update_info(*data)
                 elif kind == "update_progress":
@@ -1401,24 +1662,9 @@ class App:
                         self.large_images[pid] = raw
                     self.status.set("Hazır.")
                     cb(raw)
-                elif kind == "added":
-                    self.on_added(data)
-                elif kind == "preview":
-                    self.on_preview(*data)
-                elif kind == "analysis":
-                    iid, an = data
-                    if iid in self.items:
-                        self.items[iid]["analysis"] = an
-                elif kind == "item":
-                    self.set_status(*data)
-                elif kind == "done":
-                    self.finish(data)
                 elif kind == "error":
                     self.status.set("Hata.")
                     self.log("HATA: " + data)
-                    for iid, it in self.items.items():
-                        if it["status"] in ("Okunuyor…", "Sırada…", "İndiriliyor…"):
-                            self.set_status(iid, "Hata: " + data[:60], "err")
                     messagebox.showerror(APP_NAME, data)
                 elif kind == "idle":
                     self.set_running(False)
