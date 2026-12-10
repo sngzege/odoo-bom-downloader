@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Çekirdek davranış testleri:  python -m pytest tests   (veya python -m unittest discover tests)"""
+import importlib.util
 import os
 import sys
 import tempfile
@@ -100,24 +101,25 @@ class TestExport(unittest.TestCase):
     def test_categories_in_result(self):
         res, _ = self.export()
         cats = res["stats"]["categories"]
-        self.assertEqual(cats["Sac"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
-        self.assertEqual(cats["Boru/Profil"]["cesit"], 1)    # adsız IGS, kesit bilinmiyor
-        self.assertEqual(cats["Profil"]["cesit"], 1)
-        self.assertEqual(cats["Boru"]["cesit"], 1)
+        self.assertEqual(cats["Sac/Plaka"]["cesit"], 3)            # 3262, 3093, 6001 (M6 adına rağmen)
+        self.assertEqual(cats["Boru/Profil"]["cesit"], 3)    # profil, boru, adsız IGS
+        self.assertEqual(cats["Boru/Profil"]["kontrol"], 1)
         self.assertEqual(cats["Fitil Kesiti"]["cesit"], 1)
         self.assertEqual(cats["Alüminyum Profil"]["cesit"], 1)
-        self.assertEqual(cats["Bağlantı Elemanı"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
-        self.assertEqual(cats["Freze / Tornalık"]["cesit"], 4)      # LCD ekran Odoo'da etiketsiz -> tahmin
+        self.assertEqual(cats["Bağlantı Elemanları"]["kontrol"], 2)   # somun + rulman tahmin, cıvata Odoo
+        self.assertEqual(cats["Kategori Yok"]["cesit"], 4)          # kurala uymayanlar
+        self.assertEqual(cats["Kategori Yok"]["kontrol"], 0)
+        self.assertEqual(list(cats)[-1], "Kategori Yok")
         self.assertNotIn("Elektrik/Elektronik", cats)
 
     def test_excel_sheets_and_links(self):
         from openpyxl import load_workbook
         res, _ = self.export(image_cache=os.path.join(self.tmp, "cache"))
         wb = load_workbook(res["xlsx"])
-        for name in ["Özet", "BOM Listesi", "Sac", "Boru-Profil", "Bağlantı Elemanı",
+        for name in ["Özet", "BOM Listesi", "Sac-Plaka", "Boru-Profil", "Bağlantı Elemanları", "Kategori Yok",
                      "Kontrol Gereken", "Eksik PDF"]:
             self.assertIn(name, wb.sheetnames)
-        sac = wb["Sac"]
+        sac = wb["Sac-Plaka"]
         hdr = [c.value for c in sac[1]]
         self.assertEqual(hdr[3:6], ["Plaka", "Malzeme", "Kalınlık (mm)"])
         plates = [sac.cell(row=i, column=4).value for i in range(2, sac.max_row + 1)]
@@ -126,11 +128,8 @@ class TestExport(unittest.TestCase):
         self.assertEqual(sac.cell(row=2, column=7).alignment.horizontal, "center")
         ws = wb["BOM Listesi"]
         self.assertTrue(ws["D2"].hyperlink.target.startswith("https://odoo.test/web#id=1001"))
-        try:
-            import PIL  # noqa
+        if importlib.util.find_spec("PIL"):
             self.assertGreater(len(ws._images), 0)
-        except ImportError:
-            pass
 
     def test_missing_pdf_sheet(self):
         from openpyxl import load_workbook
@@ -159,9 +158,11 @@ class TestExport(unittest.TestCase):
         from openpyxl import load_workbook
         res, _ = self.export(want={"BOM"}, qty=2)
         wb = load_workbook(res["xlsx"])
-        ws = wb["Profil"]
-        self.assertEqual([c.value for c in ws[1]][3:7], ["Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)"])
-        self.assertEqual([c.value for c in ws[2]][3:7], ["40x40x3", 1500, 8, 12])
+        ws = wb["Boru-Profil"]
+        self.assertEqual([c.value for c in ws[1]][3:8], ["Tür", "Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)"])
+        rows = {r[1]: r[3:8] for r in ws.iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(rows["PR-7001"], ("Profil", "40x40x3", 1500, 8, 12))
+        self.assertEqual(rows["PR-7002"], ("Boru", "Ø60x4", 1200, 4, 4.8))
         summary = [r for r in wb["Özet"].iter_rows(values_only=True) if r[0] == "Ø60x4"]
         self.assertEqual(summary[0][:5], ("Ø60x4", "Boru", 1, 4, 4.8))
 
@@ -175,6 +176,17 @@ class TestExport(unittest.TestCase):
         self.assertEqual(color[1], core.ASM_LEVEL_COLORS[1])
         part = next(r for r in ws.iter_rows(min_row=2) if r[3].value == "PR-5002")
         self.assertEqual(part[2].fill.fgColor.rgb[-6:], core.PART_COLOR)
+
+    def test_manual_override_export(self):
+        from openpyxl import load_workbook
+        from siniflandirma import Classifier
+        c = Classifier(overrides={"PR-5002": "Freze / Tornalık", "EL-0074": "Elektrik/Elektronik"})
+        res, _ = self.export(want={"BOM"}, classifier=c)
+        wb = load_workbook(res["xlsx"])
+        codes = lambda n: [r[1] for r in wb[n].iter_rows(min_row=2, values_only=True)]  # noqa: E731
+        self.assertIn("PR-5002", codes("Freze - Tornalık"))
+        self.assertIn("EL-0074", codes("Elektrik-Elektronik"))
+        self.assertNotIn("PR-5002", codes("Kategori Yok"))
 
     def test_image_cache_reused(self):
         cache = os.path.join(self.tmp, "cache")

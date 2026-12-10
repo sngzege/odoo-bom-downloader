@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from siniflandirma import Classifier, norm, parse_section  # noqa: E402
 
 C = Classifier()
-BE, SARF, ELK, TAL = "Bağlantı Elemanı", "Sarf Malzeme", "Elektrik/Elektronik", "Freze / Tornalık"
+BE, SARF, ELK, YOK = "Bağlantı Elemanları", "Sarf Malzemeler", "Elektrik/Elektronik", "Kategori Yok"
 
 
 def cls(name, categ="All / Genel", **kw):
@@ -28,7 +28,7 @@ class TestPriority(unittest.TestCase):
 
     def test_dxf_is_sheet_even_with_fastener_words(self):
         r = cls("M6 Somun Kaynak Sacı", file_names={"DXF": ["DR-1-dkp-1,5mm-4adet.dxf"]})
-        self.assertEqual((r["kategori"], r["kontrol"]), ("Sac", False))
+        self.assertEqual((r["kategori"], r["kontrol"]), ("Sac/Plaka", False))
 
     def test_prefix_classes(self):
         r = cls("Kapı Fitili", code="FE-4010", file_names={"DXF": ["FE-4010-epdm.dxf"]})
@@ -39,8 +39,8 @@ class TestPriority(unittest.TestCase):
 
     def test_igs_profile_and_pipe(self):
         r = cls("Dikme", file_names={"IGS": ["PR-1-40x40x3mm L1500.igs"]})
-        self.assertEqual((r["kategori"], r["kontrol"]), ("Profil", False))
-        self.assertEqual(cls("Boru", file_names={"IGS": ["PR-2-@60x4_L1500.igs"]})["kategori"], "Boru")
+        self.assertEqual((r["kategori"], r["kontrol"]), ("Boru/Profil", False))
+        self.assertEqual(cls("Boru", file_names={"IGS": ["PR-2-@60x4_L1500.igs"]})["neden"], "IGS boru: Ø60x4")
         r = cls("Boru", file_names={"IGS": ["x.igs"]})
         self.assertEqual((r["kategori"], r["kontrol"]), ("Boru/Profil", True))
 
@@ -101,7 +101,23 @@ class TestOtherGuesses(unittest.TestCase):
 
     def test_default_machined(self):
         r = cls("Mil Ø20 Tornalı")
-        self.assertEqual((r["kategori"], r["kontrol"]), (TAL, True))
+        self.assertEqual((r["kategori"], r["kontrol"]), (YOK, False))
+
+    def test_manual_override(self):
+        c = Classifier(overrides={"pr-5002": "Freze / Tornalık"})
+        r = c.classify("Kapak Burcu", "All / Genel", code="PR-5002")
+        self.assertEqual((r["kategori"], r["kaynak"], r["kontrol"]), ("Freze / Tornalık", "Manuel", False))
+        self.assertEqual(c.classify("Montaj", has_bom=True, code="PR-5002")["kategori"], "Montaj")
+        self.assertEqual(c.order[:4], ["Boru/Profil", "Sac/Plaka", "Bağlantı Elemanları", "Sarf Malzemeler"])
+        self.assertEqual(c.order[-1], "Kategori Yok")
+        self.assertNotIn("Kategori Yok", c.assignable)
+
+    def test_migrate_v2(self):
+        import siniflandirma as sn
+        d = sn.migrate({"surum": 2, "kategoriler": {"Bağlantı Elemanı": {"tam_kelime": ["pul"]}},
+                        "varsayilan_kategori": "Freze / Tornalık"})
+        self.assertEqual(list(d["kategoriler"]), ["Bağlantı Elemanları", "Freze / Tornalık"])
+        self.assertEqual(d["varsayilan_kategori"], "Kategori Yok")
 
     def test_reason_text(self):
         self.assertIn("m6x16", cls("Gömme Başlı M6x16")["neden"].lower())

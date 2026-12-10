@@ -1,5 +1,14 @@
 # Değişiklikler
 
+## 0.4.0
+- Sekme içinde kategori sayfaları: Ürün Ağacı, Boru/Profil, Sac/Plaka, Bağlantı Elemanları, Sarf Malzemeler, Kategori Yok; diğer sınıflar parça varsa listelenir
+- Kategori Yok sayfası: Atanacak Kategori sütunu, toplu atama, Onayla ile parçalar seçilen sayfaya taşınır
+- Manuel atamalar iç referansa göre kaydedilir (atamalar.json) ve sonraki ürün ağaçlarında uygulanır
+- Sağ tık: Kategori Ata, Manuel Atamayı Kaldır
+- Sekmede Excel İndir: Excel atanmış kategorilerle oluşturulur
+- Kural ile bulunamayan parçaların varsayılan sınıfı Kategori Yok; Freze / Tornalık atanabilir sınıf
+- Sınıf adları: Bağlantı Elemanları, Sarf Malzemeler; eski kurallar dosyası otomatik dönüştürülür
+
 ## 0.3.0
 - Arayüz: solda giriş, Getir ve seçenekler; sağda her ürün ağacı için sekme
 - Sekmede Ürün Ağacı / Parça Listesi görünümü; sınıf, plaka / kesit, ad / kod ve eksik PDF filtresi

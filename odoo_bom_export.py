@@ -9,7 +9,7 @@ Odoo 15 ürün ağacı ve teknik dosya dışa aktarımı (çekirdek + komut sat�
 Bağlantı: --url --db --user --key veya ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import argparse
 import base64
@@ -722,7 +722,8 @@ class Analysis:
 
     def plate(self, pid):
         """Sac parça için (malzeme, kalınlık, plaka); değilse None."""
-        if self.cls.get(pid, {}).get("kategori") != "Sac":
+        from siniflandirma import SAC
+        if self.cls.get(pid, {}).get("kategori") != SAC:
             return None
         for name in self.file_names(pid).get("DXF", []):
             p = parse_plate(name)
@@ -732,8 +733,8 @@ class Analysis:
 
     def section(self, pid):
         """Boru / profil parça için {'tur', 'kesit', 'boy'}; değilse None."""
-        from siniflandirma import parse_section
-        if self.cls.get(pid, {}).get("kategori") not in ("Boru", "Profil"):
+        from siniflandirma import BORU_PROFIL, parse_section
+        if self.cls.get(pid, {}).get("kategori") != BORU_PROFIL:
             return None
         for name in self.file_names(pid).get("IGS", []):
             sec = parse_section(name)

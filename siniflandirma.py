@@ -2,20 +2,25 @@
 """
 Parça sınıflandırma.
 
-Sıra: Montaj > önek (FE-, AE-) > Sac (DXF) > Boru / Profil (IGS) > Odoo kategorisi >
-ad kelimeleri (kontrol) > desenler (kontrol) > varsayılan (kontrol). Kurallar: kurallar.json.
+Sıra: Montaj > manuel atama > önek (FE-, AE-) > Sac/Plaka (DXF) > Boru/Profil (IGS) >
+Odoo kategorisi > ad kelimeleri (kontrol) > desenler (kontrol) > Kategori Yok. Kurallar: kurallar.json.
 """
 import json
 import os
 import re
 import shutil
 import sys
+from collections import OrderedDict
 
-MONTAJ, KIT, SAC = "Montaj", "Kit", "Sac"
-BORU, PROFIL, BORU_PROFIL = "Boru", "Profil", "Boru/Profil"
-KAYNAK_BOM, KAYNAK_DOSYA, KAYNAK_ONEK, KAYNAK_ODOO, KAYNAK_TAHMIN = (
-    "BOM", "Dosya", "Önek", "Odoo kategorisi", "Tahmin")
-RULES_VERSION = 2
+MONTAJ, KIT = "Montaj", "Kit"
+SAC, BORU_PROFIL = "Sac/Plaka", "Boru/Profil"
+BAGLANTI, SARF, FREZE, YOK = "Bağlantı Elemanları", "Sarf Malzemeler", "Freze / Tornalık", "Kategori Yok"
+MAIN_CATEGORIES = [BORU_PROFIL, SAC, BAGLANTI, SARF]
+BORU, PROFIL = "Boru", "Profil"          # Boru/Profil alt türü (IGS adından)
+KAYNAK_BOM, KAYNAK_MANUEL, KAYNAK_DOSYA, KAYNAK_ONEK, KAYNAK_ODOO, KAYNAK_TAHMIN, KAYNAK_YOK = (
+    "BOM", "Manuel", "Dosya", "Önek", "Odoo kategorisi", "Tahmin", "Kural yok")
+RULES_VERSION = 3
+_RENAME = {"Bağlantı Elemanı": BAGLANTI, "Sarf Malzeme": SARF}
 DEFAULT_PREFIXES = {"FE-": "Fitil Kesiti", "AE-": "Alüminyum Profil"}
 
 _TR_CHARS = {"ı": "i", "İ": "i", "ş": "s", "Ş": "s", "ç": "c", "Ç": "c", "ğ": "g", "Ğ": "g",
@@ -85,9 +90,20 @@ def _read(path):
         return json.load(fh)
 
 
+def migrate(data):
+    """Sürüm 2 -> 3: sınıf adları, varsayılan sınıf, Freze / Tornalık sınıfı."""
+    cats = OrderedDict((_RENAME.get(k, k), v) for k, v in data.get("kategoriler", {}).items())
+    cats.setdefault(FREZE, {"odoo_kategori": [], "tam_kelime": [], "kelime_baslangici": [], "regex": []})
+    data["kategoriler"] = cats
+    if data.get("varsayilan_kategori") in (None, "", FREZE):
+        data["varsayilan_kategori"] = YOK
+    data["surum"] = RULES_VERSION
+    return data
+
+
 def load_rules(user_path=None):
     """Kullanıcı dosyası, yoksa paketteki kurallar.json.
-    Eski sürüm kullanıcı dosyası yedeklenir, paketteki kurallar kullanılır."""
+    Sürüm 2 dosyası dönüştürülür; daha eski sürüm yedeklenir, paketteki kurallar kullanılır."""
     if user_path and os.path.isfile(user_path):
         try:
             data = _read(user_path)
@@ -95,6 +111,8 @@ def load_rules(user_path=None):
             data = None
         if data is not None and data.get("surum", 1) >= RULES_VERSION:
             return data
+        if data is not None and data.get("surum", 1) == 2:
+            return migrate(data)
         try:
             shutil.copyfile(user_path, os.path.splitext(user_path)[0] + ".yedek.json")
         except OSError:
@@ -103,17 +121,18 @@ def load_rules(user_path=None):
     if os.path.isfile(p):
         return _read(p)
     return {"surum": RULES_VERSION, "on_ek_siniflari": dict(DEFAULT_PREFIXES), "kategoriler": {},
-            "varsayilan_kategori": "Freze / Tornalık"}
+            "varsayilan_kategori": YOK}
 
 
 class Classifier:
-    def __init__(self, rules=None):
+    def __init__(self, rules=None, overrides=None):
         self.rules = rules or load_rules()
+        self.overrides = {k.upper(): v for k, v in (overrides or {}).items()}   # iç referans -> sınıf
         prefixes = self.rules.get("on_ek_siniflari")
         if prefixes is None:     # eski biçim
             prefixes = dict(DEFAULT_PREFIXES)
         self.prefixes = [(p, c) for p, c in prefixes.items() if p]
-        self.default = self.rules.get("varsayilan_kategori", "Freze / Tornalık")
+        self.default = self.rules.get("varsayilan_kategori", YOK)
         self.cats = []      # [(ad, odoo_ifadeler, kelimeler, desenler)]
         for name, r in self.rules.get("kategoriler", {}).items():
             words, rxs = [], []
@@ -132,15 +151,20 @@ class Classifier:
     @property
     def order(self):
         """Sınıf sırası."""
-        names = [SAC, BORU, PROFIL, BORU_PROFIL] + self.prefix_classes + [c[0] for c in self.cats]
-        if self.default not in names:
-            names.append(self.default)
-        return list(dict.fromkeys(names))
+        names = list(MAIN_CATEGORIES) + self.prefix_classes + [c[0] for c in self.cats]
+        names += sorted(set(self.overrides.values()) - set(names) - {self.default})
+        names = [n for n in dict.fromkeys(names) if n != self.default]
+        return names + [self.default]
+
+    @property
+    def assignable(self):
+        """Manuel atamada seçilebilen sınıflar."""
+        return [n for n in self.order if n != self.default]
 
     @property
     def manufactured(self):
         """Teknik resmi (PDF) aranan sınıflar."""
-        return {SAC, BORU, PROFIL, BORU_PROFIL, self.default}
+        return {SAC, BORU_PROFIL, FREZE, self.default}
 
     def prefix_class(self, text):
         t = (text or "").upper()
@@ -154,6 +178,9 @@ class Classifier:
         """Dönüş: {'kategori', 'kaynak', 'neden', 'kontrol'}"""
         if has_bom:
             return self._r(KIT if bom_type == "phantom" else MONTAJ, KAYNAK_BOM, "Kendi BOM'u var")
+        manual = self.overrides.get((code or "").upper())
+        if manual:
+            return self._r(manual, KAYNAK_MANUEL, "Manuel atama")
         files = file_names or {}
         dxf, igs = files.get("DXF", []), files.get("IGS", [])
 
@@ -168,7 +195,7 @@ class Classifier:
             for n in igs:
                 sec = parse_section(n)
                 if sec:
-                    return self._r(sec["tur"], KAYNAK_DOSYA, f"IGS kesit: {sec['kesit']}")
+                    return self._r(BORU_PROFIL, KAYNAK_DOSYA, f"IGS {sec['tur'].lower()}: {sec['kesit']}")
             return self._r(BORU_PROFIL, KAYNAK_DOSYA, "IGS adında kesit bilgisi yok", check=True)
 
         nc = norm(odoo_categ)
@@ -185,7 +212,7 @@ class Classifier:
                     if m:
                         return self._r(cat[0], KAYNAK_TAHMIN, f"Ad eşleşmesi: {label or m.group(0).strip()}",
                                        check=True)
-        return self._r(self.default, KAYNAK_TAHMIN, "Dosya ve ad eşleşmesi yok", check=True)
+        return self._r(self.default, KAYNAK_YOK, "Dosya, Odoo kategorisi ve ad eşleşmesi yok")
 
     @staticmethod
     def _r(cat, src, why, check=False):

@@ -10,6 +10,7 @@ from openpyxl.utils import get_column_letter
 
 import gorsel
 from odoo_bom_export import FOLDERS, ExportError, __version__, fmt_qty, level_color
+from siniflandirma import BORU_PROFIL, SAC
 
 try:
     from openpyxl.drawing.image import Image as XLImage
@@ -21,7 +22,7 @@ HDR_FILL = PatternFill("solid", fgColor="1F4E78")
 ASM_FILL = PatternFill("solid", fgColor="DDEBF7")
 WARN_FILL = PatternFill("solid", fgColor="FCE4D6")
 CHECK_FILL = PatternFill("solid", fgColor="F8CBAD")
-SECTION_CATS = ("Boru", "Profil", "Boru/Profil")
+SECTION_CATS = (BORU_PROFIL,)
 _FILLS = {}
 
 
@@ -35,7 +36,6 @@ LEFT = Alignment(vertical="center")
 CENTER = Alignment(horizontal="center", vertical="center")
 IMG_PX = 32
 ROW_H_IMG = 27          # punto (~36 px)
-SAC = "Sac"
 
 
 def _thickness(v):
@@ -75,6 +75,7 @@ def build_parts(an, files=None, meta=None, downloaded=()):
             "thickness": _thickness(plate[1]) if plate else None,
             "plate": plate[2] if plate else ("" if an.cls[pid]["kategori"] != SAC else "Belirsiz"),
             "kesit": sec["kesit"] if sec else "",
+            "tur": sec["tur"] if sec else "",
             "boy": sec["boy"] if sec else None,
         }
     return parts
@@ -199,10 +200,10 @@ def _plate_summary(ws, items):
 def _section_summary(ws, items):
     """Özet sayfasına boru / profil kesit tablosu."""
     secs = OrderedDict()
-    for p in sorted(items, key=lambda x: (x["cls"]["kategori"], x["kesit"])):
+    for p in sorted(items, key=lambda x: (x["tur"], x["kesit"])):
         if p["cls"]["kategori"] not in SECTION_CATS:
             continue
-        s = secs.setdefault((p["cls"]["kategori"], p["kesit"] or "Belirsiz"), [0, 0.0, 0.0])
+        s = secs.setdefault((p["tur"] or "Belirsiz", p["kesit"] or "Belirsiz"), [0, 0.0, 0.0])
         s[0] += 1
         s[1] += p["total"]
         s[2] += (p["boy"] or 0) * p["total"] / 1000
@@ -292,10 +293,11 @@ def _category_sheet(wb, cat, items, images, projects):
         widths = [6, 20, 46, 18, 12, 12, 13, 7, 36, 18, 40, 16, 34, 34, 30]
         key = lambda x: (x["plate"] or "~", (x["code"] or x["name"]).lower())  # noqa: E731
     elif cat in SECTION_CATS:
-        cols = ["Görsel", "İç Referans", "Ürün Adı", "Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)",
+        cols = ["Görsel", "İç Referans", "Ürün Adı", "Tür", "Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)",
                 "Birim", where, "PDF", "IGS", "Sınıflandırma Kaynağı", "Kontrol Notu", "Odoo Dosya Adı", "Uyarı"]
-        widths = [6, 20, 46, 14, 10, 13, 13, 7, 36, 18, 40, 16, 34, 34, 30]
-        key = lambda x: (x["kesit"] or "~", x["boy"] or 0, (x["code"] or x["name"]).lower())  # noqa: E731
+        widths = [6, 20, 46, 9, 14, 10, 13, 13, 7, 36, 18, 40, 16, 34, 34, 30]
+        key = lambda x: (x["tur"] or "~", x["kesit"] or "~", x["boy"] or 0,  # noqa: E731
+                         (x["code"] or x["name"]).lower())
     else:
         cols = ["Görsel", "İç Referans", "Ürün Adı", "Toplam Miktar", "Birim", where, "PDF",
                 "Dosyalar",
@@ -314,7 +316,7 @@ def _category_sheet(wb, cat, items, images, projects):
                 + common + [", ".join(p["files"]["DXF"])] + tail
         elif cat in SECTION_CATS:
             tb = round(p["boy"] * p["total"] / 1000, 3) if p["boy"] else ""
-            vals = ["", p["code"], p["name"], p["kesit"], p["boy"] if p["boy"] is not None else "", p["total"],
+            vals = ["", p["code"], p["name"], p["tur"], p["kesit"], p["boy"] if p["boy"] is not None else "", p["total"],
                     tb, p["uom"], place] + common + [", ".join(p["files"]["IGS"])] + tail
         else:
             vals = ["", p["code"], p["name"], p["total"], p["uom"], place] + common \
