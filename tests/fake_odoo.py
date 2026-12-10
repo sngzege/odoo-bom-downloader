@@ -50,7 +50,8 @@ def make_image(variant=0, size=128, fmt="PNG"):
 
 BIN_T = ["worksheet", "x_studio_dxf_dosyas", "x_studio_dxf_files", "x_studio_step_dosyas",
          "image_1920", "image_1024", "image_128", "x_studio_field_dODdZ"]
-CHAR_T = ["worksheet_file_name", "x_studio_dxf_files_filename", "default_code", "name"]
+CHAR_T = ["worksheet_file_name", "x_studio_dxf_files_filename", "x_studio_step_dosyas_filename",
+          "default_code", "name"]
 TF = {n: {"type": "binary", "string": n} for n in BIN_T}
 TF.update({n: {"type": "char", "string": n} for n in CHAR_T})
 PF = dict(TF)
@@ -82,6 +83,7 @@ class Data:
         t = dict(id=tid, name=name, default_code=code, worksheet=False, worksheet_file_name=False,
                  x_studio_dxf_dosyas=False, x_studio_dxf_files=False,
                  x_studio_dxf_files_filename=False, x_studio_step_dosyas=False,
+                 x_studio_step_dosyas_filename=False,
                  image_1920=big or image or False, image_1024=big or image or False,
                  image_128=image or False, x_studio_field_dODdZ=False)
         t.update(tmpl_fields)
@@ -115,7 +117,7 @@ def durak_data():
            **pdf("PR-3262.pdf"), **dxf("PR-3262-stnpsl304-2mm-2adet..DXF"))
     d.prod(4, "AS-3093", "Kapak Tutucu Sacı",
            **pdf("AS-3260-L-279-kapak-tutucu-makasi.pdf"), **dxf("AS-3093-st37-2mm-2adet.dxf"))
-    d.prod(5, "PR-4010", "Dikme Profili 80x40", **pdf("x.pdf"), **dxf("FE-80x40x3-4adet.dxf"))
+    d.prod(5, "FE-4010", "Kapı Fitil Kesiti", **pdf("x.pdf"), **dxf("FE-4010-epdm-4adet.dxf"))
     d.prod(6, "PR-4020", "Taşıyıcı Boru Ø42",
            x_studio_step_dosyas=b64(IGS))                        # adsız IGS -> içerikten
     d.prod(7, "CIV-0820", "Cıvata DIN 912 M8x20", categ=2)       # Odoo'da etiketli
@@ -128,8 +130,12 @@ def durak_data():
     d.prod(14, "PR-6001", "M6 Somun Kaynak Sacı", **dxf("PR-6001-dkp-1,5mm-4adet.dxf"))
     d.prod(15, "DR-M5-0001", "Kapak DR-M5 Plakası", **pdf("DR-M5-0001.pdf"))   # koddaki M5 sayılmamalı
     d.prod(16, "SM-0002", "Çift Taraflı Bant 19mm", categ=3, uom="m")           # Odoo'da sarf
+    igs = lambda name: dict(x_studio_step_dosyas=b64(IGS), x_studio_step_dosyas_filename=name)
+    d.prod(17, "PR-7001", "Dikme Profili", **pdf("PR-7001.pdf"), **igs("PR-7001-40x40x3mm L1500.igs"))
+    d.prod(18, "PR-7002", "Taşıyıcı Boru", **igs("PR-7002-@60x4_L1200.IGS"))       # PDF yok -> eksik
+    d.prod(19, "AE-0501", "Alüminyum Çerçeve Profili", **dxf("AE-0501-4adet.dxf"))
 
-    d.bom(1, 1, [(2, 1), (5, 4), (6, 2), (7, 16), (8, 16), (10, 3.5)])
+    d.bom(1, 1, [(2, 1), (5, 4), (6, 2), (7, 16), (8, 16), (10, 3.5), (17, 4), (18, 2), (19, 2)])
     d.bom(2, 2, [(3, 2), (4, 2), (9, 2), (11, 1), (12, 1), (13, 2), (14, 1), (15, 1), (16, 2), (7, 8)])
     return d
 

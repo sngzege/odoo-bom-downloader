@@ -9,7 +9,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 import gorsel
-from odoo_bom_export import FOLDERS, ExportError, __version__, fmt_qty
+from odoo_bom_export import FOLDERS, ExportError, __version__, fmt_qty, level_color
+from siniflandirma import BORU_PROFIL, SAC
 
 try:
     from openpyxl.drawing.image import Image as XLImage
@@ -20,14 +21,21 @@ HDR_FONT = Font(bold=True, color="FFFFFF")
 HDR_FILL = PatternFill("solid", fgColor="1F4E78")
 ASM_FILL = PatternFill("solid", fgColor="DDEBF7")
 WARN_FILL = PatternFill("solid", fgColor="FCE4D6")
-CHECK_FILL = PatternFill("solid", fgColor="FFE699")
+CHECK_FILL = PatternFill("solid", fgColor="F8CBAD")
+SECTION_CATS = (BORU_PROFIL,)
+_FILLS = {}
+
+
+def fill_of(color):
+    if color not in _FILLS:
+        _FILLS[color] = PatternFill("solid", fgColor=color)
+    return _FILLS[color]
 LINK_FONT = Font(color="0563C1", underline="single")
 LINK_FONT_BOLD = Font(color="0563C1", underline="single", bold=True)
 LEFT = Alignment(vertical="center")
 CENTER = Alignment(horizontal="center", vertical="center")
 IMG_PX = 32
 ROW_H_IMG = 27          # punto (~36 px)
-SAC = "Sac"
 
 
 def _thickness(v):
@@ -56,6 +64,7 @@ def build_parts(an, files=None, meta=None, downloaded=()):
             warns.append(f"{len(fn['DXF'])} DXF dosyası")
         origs = [meta[x]["orig"] for x in names if x in meta and meta[x]["orig"] != x]
         plate = an.plate(pid)
+        sec = an.section(pid)
         parts[pid] = {
             "pid": pid, "code": r["code"], "name": r["name"], "uom": r["uom"],
             "categ": r["categ"], "is_leaf": r["is_leaf"], "kind": r["kind"],
@@ -65,6 +74,9 @@ def build_parts(an, files=None, meta=None, downloaded=()):
             "material": plate[0] if plate else "",
             "thickness": _thickness(plate[1]) if plate else None,
             "plate": plate[2] if plate else ("" if an.cls[pid]["kategori"] != SAC else "Belirsiz"),
+            "kesit": sec["kesit"] if sec else "",
+            "tur": sec["tur"] if sec else "",
+            "boy": sec["boy"] if sec else None,
         }
     return parts
 
@@ -142,17 +154,14 @@ def _header_row(ws, values):
         c.alignment = CENTER
 
 
-MANUFACTURED = (SAC, "Boru/Profil")
-
-
-def missing_pdf(parts, default_cat):
-    """Teknik resmi (PDF) olmayan montajlar ve imal edilen parçalar."""
+def missing_pdf(parts, manufactured):
+    """Teknik resmi (PDF) olmayan montajlar ve imal edilen parçalar.
+    Bağlantı elemanı, sarf, elektrik ve önekli kesitler (FE-, AE-) aranmaz."""
     out = []
     for p in parts:
-        cat = p["cls"]["kategori"]
         if p["files"]["PDF"]:
             continue
-        if not p["is_leaf"] or cat in MANUFACTURED or cat == default_cat:
+        if not p["is_leaf"] or p["cls"]["kategori"] in manufactured:
             out.append(p)
     return sorted(out, key=lambda x: (x["is_leaf"], (x["code"] or x["name"]).lower()))
 
@@ -188,6 +197,24 @@ def _plate_summary(ws, items):
         ws.row([key, mat, thk if thk is not None else "", n, qty])
 
 
+def _section_summary(ws, items):
+    """Özet sayfasına boru / profil kesit tablosu."""
+    secs = OrderedDict()
+    for p in sorted(items, key=lambda x: (x["tur"], x["kesit"])):
+        if p["cls"]["kategori"] not in SECTION_CATS:
+            continue
+        s = secs.setdefault((p["tur"] or "Belirsiz", p["kesit"] or "Belirsiz"), [0, 0.0, 0.0])
+        s[0] += 1
+        s[1] += p["total"]
+        s[2] += (p["boy"] or 0) * p["total"] / 1000
+    if not secs:
+        return
+    ws.ws.append([])
+    _header_row(ws.ws, ["Kesit", "Tür", "Kalem", "Toplam Miktar", "Toplam Boy (m)"])
+    for (tur, kesit), (n, qty, boy) in secs.items():
+        ws.row([kesit, tur, n, qty, round(boy, 3) if boy else ""])
+
+
 # --------------------------------------------------------------------------- #
 #  Tek ürün ağacı
 # --------------------------------------------------------------------------- #
@@ -204,7 +231,8 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
         if v["kontrol"]:
             ws.fill(r, CHECK_FILL, ["Kontrol Gereken"])
     _plate_summary(ws, leaves)
-    missing = missing_pdf(parts.values(), an.classifier.default)
+    _section_summary(ws, leaves)
+    missing = missing_pdf(parts.values(), an.classifier.manufactured)
     asm = sum(1 for p in parts.values() if not p["is_leaf"]) - 1
     ws.ws.append([])
     for k, v in [("Ürün", f"{an.label}  {an.agg[an.pid]['r']['name']}"),
@@ -214,25 +242,27 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
         ws.row([k, v])
 
     cols = ["Görsel", "Seviye", "Poz", "İç Referans", "Ürün Adı", "Miktar", "Birim", "Toplam Miktar",
-            "Sınıf", "Malzeme", "Kalınlık (mm)", "Kontrol Notu"] + FOLDERS + ["Uyarı"]
+            "Sınıf", "Malzeme / Kesit", "Kalınlık (mm) / Boy", "Kontrol Notu"] + FOLDERS + ["Uyarı"]
     sh = Sheet(wb, "BOM Listesi", cols,
-               [6, 7, 11, 20, 46, 9, 7, 13, 18, 12, 12, 34] + [18] * len(FOLDERS) + [30], images)
+               [6, 7, 11, 20, 46, 9, 7, 13, 18, 14, 16, 34] + [18] * len(FOLDERS) + [30], images)
     sh.ws.sheet_properties.outlinePr.summaryBelow = False
-    asm_cols = cols[1:cols.index("Kontrol Notu")]
+    row_cols = cols[1:cols.index("Kontrol Notu")]
     for row in an.rows:
         p = parts[row["pid"]]
         c = p["cls"]
         r = sh.row(["", row["level"], row["pos"], row["code"], ("    " * row["level"]) + row["name"],
                     row["qty"], row["uom"], row["total"],
                     "DÖNGÜ!" if row["kind"] == "DÖNGÜ!" else c["kategori"],
-                    p["material"], p["thickness"] if p["thickness"] is not None else "", _check_text(c)]
+                    p["material"] or p["kesit"],
+                    p["thickness"] if p["thickness"] is not None else (p["boy"] if p["boy"] is not None else ""),
+                    _check_text(c)]
                    + [", ".join(p["files"][f]) for f in FOLDERS] + ["; ".join(p["warns"])])
         if row["level"]:
             sh.ws.row_dimensions[r].outline_level = min(row["level"], 7)
         is_asm = not row["is_leaf"]
+        sh.fill(r, fill_of(level_color(row["level"], row["is_leaf"])), row_cols)
         if is_asm:
-            sh.fill(r, ASM_FILL, asm_cols)
-            for n in asm_cols:
+            for n in row_cols:
                 sh.ws.cell(row=r, column=sh.col(n)).font = Font(bold=True)
         sh.link(r, "İç Referans", p["link"], bold=is_asm)
         if c["kontrol"]:
@@ -262,9 +292,15 @@ def _category_sheet(wb, cat, items, images, projects):
                 "Birim", where, "PDF", "DXF", "Sınıflandırma Kaynağı", "Kontrol Notu", "Odoo Dosya Adı", "Uyarı"]
         widths = [6, 20, 46, 18, 12, 12, 13, 7, 36, 18, 40, 16, 34, 34, 30]
         key = lambda x: (x["plate"] or "~", (x["code"] or x["name"]).lower())  # noqa: E731
+    elif cat in SECTION_CATS:
+        cols = ["Görsel", "İç Referans", "Ürün Adı", "Tür", "Kesit", "Boy (mm)", "Toplam Miktar", "Toplam Boy (m)",
+                "Birim", where, "PDF", "IGS", "Sınıflandırma Kaynağı", "Kontrol Notu", "Odoo Dosya Adı", "Uyarı"]
+        widths = [6, 20, 46, 9, 14, 10, 13, 13, 7, 36, 18, 40, 16, 34, 34, 30]
+        key = lambda x: (x["tur"] or "~", x["kesit"] or "~", x["boy"] or 0,  # noqa: E731
+                         (x["code"] or x["name"]).lower())
     else:
         cols = ["Görsel", "İç Referans", "Ürün Adı", "Toplam Miktar", "Birim", where, "PDF",
-                "DXF / IGS" if cat == "Boru/Profil" else "Dosyalar",
+                "Dosyalar",
                 "Sınıflandırma Kaynağı", "Kontrol Notu", "Odoo Dosya Adı", "Uyarı"]
         widths = [6, 20, 46, 13, 7, 36, 18, 40, 16, 34, 34, 30]
         key = lambda x: (x["code"] or x["name"]).lower()  # noqa: E731
@@ -278,6 +314,10 @@ def _category_sheet(wb, cat, items, images, projects):
             vals = ["", p["code"], p["name"], p["plate"], p["material"],
                     p["thickness"] if p["thickness"] is not None else "", p["total"], p["uom"], place] \
                 + common + [", ".join(p["files"]["DXF"])] + tail
+        elif cat in SECTION_CATS:
+            tb = round(p["boy"] * p["total"] / 1000, 3) if p["boy"] else ""
+            vals = ["", p["code"], p["name"], p["tur"], p["kesit"], p["boy"] if p["boy"] is not None else "", p["total"],
+                    tb, p["uom"], place] + common + [", ".join(p["files"]["IGS"])] + tail
         else:
             vals = ["", p["code"], p["name"], p["total"], p["uom"], place] + common \
                 + [", ".join(p["files"]["DXF"] + p["files"]["IGS"])] + tail
@@ -347,6 +387,7 @@ def write_combined_excel(path, analyses, images=True):
             ws.row([cat] + stats[cat][:2] + [stats[cat][2] or ""])
     items = list(merged.values())
     _plate_summary(ws, items)
+    _section_summary(ws, items)
     ws.ws.append([])
     ws.row(["Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")])
     ws.row(["Sürüm", __version__])
@@ -356,7 +397,7 @@ def write_combined_excel(path, analyses, images=True):
         if sel:
             _category_sheet(wb, cat, sel, images, projects=True)
     _check_sheet(wb, [m for m in items if m["cls"]["kontrol"]], images, projects=True)
-    default = analyses[0].classifier.default if analyses else ""
-    _missing_sheet(wb, missing_pdf(all_parts.values(), default), projects=True)
+    man = analyses[0].classifier.manufactured if analyses else set()
+    _missing_sheet(wb, missing_pdf(all_parts.values(), man), projects=True)
     _save(wb, path)
     return path

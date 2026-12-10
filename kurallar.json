@@ -1,16 +1,19 @@
 {
-  "_aciklama": "Eşleşme büyük/küçük harf ve Türkçe karakter duyarsızdır. tam_kelime: kelimenin kendisi. kelime_baslangici: kelime başı. regex: desen. odoo_kategori: Odoo ürün kategorisi adında aranır, kontrol işareti konmaz.",
-  "profil_dxf_on_ekleri": [
-    "FE-"
-  ],
+  "surum": 3,
+  "_aciklama": "Sıra: Montaj > manuel atama > önek > DXF (Sac/Plaka) > IGS (Boru/Profil) > Odoo kategorisi > ad kelimeleri > desenler > Kategori Yok. Eşleşme büyük/küçük harf ve Türkçe karakter duyarsızdır.",
+  "on_ek_siniflari": {
+    "FE-": "Fitil Kesiti",
+    "AE-": "Alüminyum Profil"
+  },
   "kategoriler": {
-    "Bağlantı Elemanı": {
+    "Bağlantı Elemanları": {
       "odoo_kategori": [
         "bağlantı",
         "baglanti",
         "hırdavat",
         "civata",
-        "cıvata"
+        "cıvata",
+        "standart parça"
       ],
       "tam_kelime": [
         "pul",
@@ -38,14 +41,21 @@
         "nut",
         "screw",
         "washer",
-        "bearing"
+        "bearing",
+        "imbus",
+        "alyan",
+        "trifon",
+        "nutsert",
+        "rivnut",
+        "klips",
+        "tij"
       ],
       "regex": [
         "(?<![a-z0-9\\-_/.])m\\d{1,2}(?:[.,]\\d)?(?:\\s*[x×*]\\s*\\d+(?:[.,]\\d+)?)?(?![a-z0-9])",
         "\\b(?:din|iso)\\s?-?\\d{2,5}\\b"
       ]
     },
-    "Sarf Malzeme": {
+    "Sarf Malzemeler": {
       "odoo_kategori": [
         "sarf"
       ],
@@ -86,7 +96,13 @@
       "tam_kelime": [],
       "kelime_baslangici": [],
       "regex": []
+    },
+    "Freze / Tornalık": {
+      "odoo_kategori": [],
+      "tam_kelime": [],
+      "kelime_baslangici": [],
+      "regex": []
     }
   },
-  "varsayilan_kategori": "Freze / Tornalık"
+  "varsayilan_kategori": "Kategori Yok"
 }

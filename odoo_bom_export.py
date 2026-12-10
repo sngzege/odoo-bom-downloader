@@ -9,7 +9,7 @@ Odoo 15 ürün ağacı ve teknik dosya dışa aktarımı (çekirdek + komut sat�
 Bağlantı: --url --db --user --key veya ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.4.0"
 
 import argparse
 import base64
@@ -39,6 +39,16 @@ LINE_FIELDS = ["id", "bom_id", "product_id", "product_qty", "product_uom_id", "s
 ATT_FIELDS = ["id", "name", "mimetype", "res_model", "res_id", "create_date", "file_size"]
 
 CHUNK = 200
+
+# Hiyerarşi renkleri (Excel ve arayüz): montaj seviyesi koyudan açığa, parça soluk sarı
+ASM_LEVEL_COLORS = ["9DC3E6", "BDD7EE", "DDEBF7", "EAF3FB", "F3F8FD"]
+PART_COLOR = "FFF8D6"
+
+
+def level_color(level, is_leaf):
+    if is_leaf:
+        return PART_COLOR
+    return ASM_LEVEL_COLORS[min(level, len(ASM_LEVEL_COLORS) - 1)]
 
 
 class ExportError(Exception):
@@ -423,7 +433,6 @@ DXF_QTY_RE_LOOSE = re.compile(
 
 
 PLATE_RE = re.compile(rf"[-_](?P<mat>[^-_\s]+)[-_](?P<thk>{_NUM})\s*mm(?=[-_]|$)", re.IGNORECASE)
-PLATE_PROFILE = "FE-Profil"
 PLATE_UNKNOWN = "Belirsiz"
 
 
@@ -440,10 +449,17 @@ def parse_plate(name):
     return m.group("mat").lower(), m.group("thk").replace(".", ",")
 
 
-def plate_key(name, profile_prefixes=("FE-",)):
-    """Plaka klasör adı: 'stnpsl304-2mm', profil kesiti için 'FE-Profil', bilinmiyorsa 'Belirsiz'."""
-    if any((name or "").upper().startswith(p.upper()) for p in profile_prefixes):
-        return PLATE_PROFILE
+def match_prefix(text, prefixes):
+    """prefixes: [(önek, sınıf)] -> sınıf veya None"""
+    t = (text or "").upper()
+    return next((c for p, c in prefixes if t.startswith(p.upper())), None)
+
+
+def plate_key(name, prefixes=()):
+    """DXF klasör adı: 'stnpsl304-2mm'; önekli dosyada sınıf adı; ayrıştırılamazsa 'Belirsiz'."""
+    cls = match_prefix(name, prefixes)
+    if cls:
+        return safe_name(cls)
     p = parse_plate(name)
     return f"{p[0]}-{p[1]}mm" if p else PLATE_UNKNOWN
 
@@ -459,7 +475,7 @@ def override_qty(stem, qty):
 
 def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=False,
                    dxf_qty=True, folders=None, log=print, progress=None, should_stop=None,
-                   dxf_by_plate=False):
+                   dxf_by_plate=False, prefixes=(), prefix_pids=None):
     """Dönüş: (pid -> {klasör: [dosya]}, dosya -> {'orig', 'warn', 'sub'})"""
     totals = defaultdict(float)
     for r in rows:
@@ -509,8 +525,8 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
                 orig = safe_name(a["name"])
                 m = re.match(r"^(.*?)(\.+dxf)$", orig, re.IGNORECASE)
                 stem, ext_out = (m.group(1), m.group(2)) if m else (orig, "")
-                if re.match(r"^FE-", stem, re.IGNORECASE):
-                    pass                      # profil kesiti: değiştirilmez
+                if (prefix_pids or {}).get(pid) or match_prefix(stem, prefixes):
+                    pass                      # önekli kesit (FE-, AE-): değiştirilmez
                 elif dxf_qty:
                     stem, warn = override_qty(stem, totals[pid])
             elif folder == "DXF":
@@ -533,7 +549,10 @@ def download_files(odoo, explorer, rows, outdir, qty_in_name=False, latest_only=
             if not data:
                 log(f"  ! boş dosya atlandı: {a.get('name') or a.get('label')}")
                 continue
-            sub = plate_key(a.get("name")) if (folder == "DXF" and dxf_by_plate) else ""
+            sub = ""
+            if folder == "DXF" and dxf_by_plate:
+                pcls = (prefix_pids or {}).get(pid)
+                sub = safe_name(pcls) if pcls else plate_key(a.get("name"), prefixes)
             target = os.path.join(outdir, folder, sub) if sub else os.path.join(outdir, folder)
             os.makedirs(target, exist_ok=True)
             with open(os.path.join(target, fname), "wb") as fh:
@@ -703,13 +722,34 @@ class Analysis:
 
     def plate(self, pid):
         """Sac parça için (malzeme, kalınlık, plaka); değilse None."""
-        if self.cls.get(pid, {}).get("kategori") != "Sac":
+        from siniflandirma import SAC
+        if self.cls.get(pid, {}).get("kategori") != SAC:
             return None
         for name in self.file_names(pid).get("DXF", []):
             p = parse_plate(name)
             if p:
                 return p[0], p[1], f"{p[0]}-{p[1]}mm"
         return None
+
+    def section(self, pid):
+        """Boru / profil parça için {'tur', 'kesit', 'boy'}; değilse None."""
+        from siniflandirma import BORU_PROFIL, parse_section
+        if self.cls.get(pid, {}).get("kategori") != BORU_PROFIL:
+            return None
+        for name in self.file_names(pid).get("IGS", []):
+            sec = parse_section(name)
+            if sec:
+                return sec
+        return None
+
+    def prefix_pids(self):
+        pc = set(self.classifier.prefix_classes)
+        return {p: c["kategori"] for p, c in self.cls.items() if c["kategori"] in pc}
+
+    def missing_pdf_pids(self):
+        man = self.classifier.manufactured
+        return [p for p, ag in self.agg.items() if not self.file_names(p).get("PDF")
+                and (not ag["r"]["is_leaf"] or self.cls[p]["kategori"] in man)]
 
     def link(self, pid):
         tid = m2o_id(self.ex.products[pid]["product_tmpl_id"])
@@ -721,7 +761,8 @@ class Analysis:
             bom = self.ex.bom_of.get(pid)
             self.cls[pid] = self.classifier.classify(
                 r["name"], r["categ"], has_bom=not r["is_leaf"],
-                bom_type=(bom or {}).get("type", "normal"), file_names=self.file_names(pid))
+                bom_type=(bom or {}).get("type", "normal"), file_names=self.file_names(pid),
+                code=r["code"])
 
     def leaf_pids(self):
         return [p for p, a in self.agg.items() if a["r"]["is_leaf"]]
@@ -796,7 +837,8 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     if folders:
         log("Dosyalar indiriliyor...")
         files, meta = download_files(odoo, ex, rows, outdir, qty_in_name, latest_only, dxf_qty,
-                                     folders, log, progress, should_stop, dxf_by_plate)
+                                     folders, log, progress, should_stop, dxf_by_plate,
+                                     an.classifier.prefixes, an.prefix_pids())
         n_warn = sum(1 for v in meta.values() if v["warn"])
         if n_warn:
             warnings.append(f"{n_warn} dosyada isim sorunu var (Excel'de turuncu satırlar)")
@@ -839,9 +881,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     for c, v in stats["categories"].items():
         mark = f"   ⚠ {v['kontrol']} kontrol" if v["kontrol"] else ""
         log(f"  {c:<20}: {v['cesit']} çeşit, {fmt_qty(v['adet'])} adet{mark}")
-    n_missing = sum(1 for p, ag in an.agg.items() if not an.file_names(p).get("PDF")
-                    and (not ag["r"]["is_leaf"] or an.cls[p]["kategori"] in ("Sac", "Boru/Profil",
-                                                                            an.classifier.default)))
+    n_missing = len(an.missing_pdf_pids())
     stats["missing_pdf"] = n_missing
     if n_missing:
         log(f"Eksik PDF    : {n_missing} (Excel: Eksik PDF)")
