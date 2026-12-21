@@ -233,10 +233,12 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
     _plate_summary(ws, leaves)
     _section_summary(ws, leaves)
     missing = missing_pdf(parts.values(), an.classifier.manufactured)
-    asm = sum(1 for p in parts.values() if not p["is_leaf"]) - 1
+    asm = sum(1 for p in parts.values() if not p["is_leaf"]) - (0 if an.kind == "order" else 1)
+    excluded = len(an.all_rows) - len(an.rows)
     ws.ws.append([])
-    for k, v in [("Ürün", f"{an.label}  {an.agg[an.pid]['r']['name']}"),
+    for k, v in [("Sipariş" if an.kind == "order" else "Ürün", f"{an.label}  {an.title}"),
                  ("Miktar", an.qty), ("Alt Montaj", max(asm, 0)), ("Eksik PDF", len(missing)),
+                 ("Hariç Tutulan Satır", excluded or ""),
                  ("Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")),
                  ("Sürüm", __version__)]:
         ws.row([k, v])
@@ -370,8 +372,8 @@ def write_combined_excel(path, analyses, images=True):
     ws = Sheet(wb, "Özet", ["İç Referans", "Ürün Adı", "Miktar", "Parça Kalemi", ""], [24, 50, 14, 14, 14],
                False, first=True)
     for an in analyses:
-        r = ws.row([an.label, an.agg[an.pid]["r"]["name"], an.qty, len(an.leaf_pids())])
-        ws.link(r, "İç Referans", an.link(an.pid))
+        r = ws.row([an.label, an.title, an.qty, len(an.leaf_pids())])
+        ws.link(r, "İç Referans", an.root_link())
     ws.ws.append([])
     _header_row(ws.ws, ["Sınıf", "Kalem", "Toplam Miktar", "Kontrol Gereken"])
     order = analyses[0].classifier.order if analyses else []

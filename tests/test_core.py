@@ -226,5 +226,73 @@ class TestExport(unittest.TestCase):
         self.assertEqual(self.odoo.content_reads(), n_files)
 
 
+class TestOrderAndSelection(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.odoo = FakeOdoo()
+
+    def dxfs(self, out):
+        p = os.path.join(out, "DXF")
+        return sorted(os.listdir(p)) if os.path.isdir(p) else []
+
+    def test_resolve_order(self):
+        src = core.resolve_source(self.odoo, "so2366")
+        self.assertEqual(src["kind"], "order")
+        self.assertEqual(src["label"], "SO2366")
+        self.assertEqual(src["tops"], [(1, 2.0), (2, 1.0)])          # bölüm ve hizmet satırı atlanır
+        self.assertIn("model=sale.order", src["url"])
+        link = core.resolve_source(self.odoo, "https://odoo.test/web#id=1&model=sale.order&view_type=form")
+        self.assertEqual(link["tops"], src["tops"])
+        self.assertEqual(core.resolve_source(self.odoo, "AS-3050")["kind"], "product")
+        with self.assertRaises(core.ExportError):
+            core.resolve_source(self.odoo, "SO9999")
+
+    def test_order_export(self):
+        src = core.resolve_source(self.odoo, "SO2366")
+        out = os.path.join(self.tmp, "SO2366")
+        an = core.analyze(self.odoo, None, src["label"], source=src, log=quiet)
+        self.assertEqual([r["code"] for r in an.rows if r["level"] == 0], ["AS-0001", "AS-3050"])
+        self.assertEqual(an.info(1)["parent"], "SO2366")
+        res = core.run_export(self.odoo, None, src["label"], out, want={"DXF", "BOM"}, analysis=an, log=quiet)
+        self.assertIn("PR-3262-stnpsl304-2mm-6adet..DXF", self.dxfs(out))     # 2x1x2 + 1x2
+        from openpyxl import load_workbook
+        wb = load_workbook(res["xlsx"])
+        self.assertEqual(wb["Özet"].cell(row=1, column=1).value, "Sınıf")
+        vals = [c.value for row in wb["Özet"].iter_rows() for c in row]
+        self.assertIn("Sipariş", vals)
+
+    def test_excluded_subtree(self):
+        an = core.analyze(self.odoo, 1, "AS-0001", log=quiet)
+        pos = {r["code"]: r["pos"] for r in an.all_rows if r["level"] <= 1}
+        an.set_excluded({pos["AS-3050"]})
+        self.assertNotIn(3, an.agg)                                   # PR-3262 yalnızca AS-3050 altında
+        self.assertEqual(an.agg[7]["total"], 16)                      # cıvata: yalnızca üst montajdaki 16
+        self.assertIn(3, an.full_agg)
+        out = os.path.join(self.tmp, "sec")
+        res = core.run_export(self.odoo, 1, "AS-0001", out, want={"DXF", "BOM"}, analysis=an, log=quiet)
+        self.assertFalse(any(f.startswith("PR-3262") for f in self.dxfs(out)))
+        self.assertIn("FE-4010-epdm-4adet.dxf", self.dxfs(out))
+        from openpyxl import load_workbook
+        codes = [c.value for c in load_workbook(res["xlsx"])["BOM Listesi"]["D"][1:]]
+        self.assertNotIn("PR-3262", codes)
+        self.assertIn("AS-0001", codes)
+
+    def test_excluded_kept_on_qty_change(self):
+        an = core.analyze(self.odoo, 1, "AS-0001", log=quiet)
+        leaf = next(r["pos"] for r in an.all_rows if r["code"] == "FE-4010")
+        an.set_excluded({leaf})
+        out = os.path.join(self.tmp, "q")
+        res = core.run_export(self.odoo, 1, "AS-0001", out, want={"DXF"}, qty=2, analysis=an, log=quiet)
+        self.assertEqual(res["analysis"].excluded, {leaf})
+        self.assertNotIn("FE-4010-epdm-4adet.dxf", self.dxfs(out))
+
+    def test_nothing_selected(self):
+        an = core.analyze(self.odoo, 1, "AS-0001", log=quiet)
+        an.set_excluded({"1"})
+        with self.assertRaises(core.ExportError):
+            core.run_export(self.odoo, 1, "AS-0001", os.path.join(self.tmp, "x"), want={"BOM"}, analysis=an,
+                            log=quiet)
+
+
 if __name__ == "__main__":
     unittest.main()

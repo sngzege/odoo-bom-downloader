@@ -70,11 +70,12 @@ CATEG = {1: "All", 2: "All / Bağlantı Elemanları", 3: "All / Sarf Malzemeler"
 class Data:
     def __init__(self):
         self.T = {"product.product": [], "product.template": [], "mrp.bom": [],
-                  "mrp.bom.line": [], "ir.attachment": []}
+                  "mrp.bom.line": [], "ir.attachment": [], "sale.order": [], "sale.order.line": []}
 
-    def prod(self, pid, code, name, categ=4, uom="Adet", variant=None, image=None, big=None, **tmpl_fields):
+    def prod(self, pid, code, name, categ=4, uom="Adet", variant=None, image=None, big=None, typ="product",
+             **tmpl_fields):
         tid = 1000 + pid
-        p = dict(id=pid, default_code=code, name=name, product_tmpl_id=[tid, name],
+        p = dict(id=pid, default_code=code, name=name, product_tmpl_id=[tid, name], type=typ,
                  uom_id=[1, uom], categ_id=[categ, CATEG[categ]],
                  worksheet_other=False, worksheet_file_name_other=False,
                  x_studio_related_field_cGHC6=False, image_variant_1920=False,
@@ -99,6 +100,18 @@ class Data:
             self.T["mrp.bom.line"].append(dict(id=bid * 100 + i, bom_id=[bid, ""],
                                                product_id=[cpid, ""], product_qty=q,
                                                product_uom_id=[1, "Adet"], sequence=i))
+
+
+    def order(self, oid, name, partner, lines, state="sale"):
+        """lines: [(pid, miktar)] veya ('bolum', metin)"""
+        self.T["sale.order"].append(dict(id=oid, name=name, partner_id=[1, partner], client_order_ref=False,
+                                         state=state))
+        for i, ln in enumerate(lines, 1):
+            if ln[0] == "bolum":
+                rec = dict(product_id=False, product_uom_qty=0, display_type="line_section", name=ln[1])
+            else:
+                rec = dict(product_id=[ln[0], ""], product_uom_qty=ln[1], display_type=False)
+            self.T["sale.order.line"].append(dict(rec, id=oid * 100 + i, order_id=[oid, name], sequence=i))
 
 
 def durak_data():
@@ -135,8 +148,11 @@ def durak_data():
     d.prod(18, "PR-7002", "Taşıyıcı Boru", **igs("PR-7002-@60x4_L1200.IGS"))       # PDF yok -> eksik
     d.prod(19, "AE-0501", "Alüminyum Çerçeve Profili", **dxf("AE-0501-4adet.dxf"))
 
+    d.prod(20, "HZ-0001", "Nakliye", typ="service")
+
     d.bom(1, 1, [(2, 1), (5, 4), (6, 2), (7, 16), (8, 16), (10, 3.5), (17, 4), (18, 2), (19, 2)])
     d.bom(2, 2, [(3, 2), (4, 2), (9, 2), (11, 1), (12, 1), (13, 2), (14, 1), (15, 1), (16, 2), (7, 8)])
+    d.order(1, "SO2366", "Örnek Müşteri", [("bolum", "Duraklar"), (1, 2), (2, 1), (20, 1)])
     return d
 
 

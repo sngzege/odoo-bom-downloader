@@ -9,7 +9,7 @@ Odoo 15 ürün ağacı ve teknik dosya dışa aktarımı (çekirdek + komut sat�
 Bağlantı: --url --db --user --key veya ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 import argparse
 import base64
@@ -382,7 +382,8 @@ class BomExplorer:
         self._prefer_variant()
 
     # ---- ağacı satırlara dök ----
-    def flatten(self, top_pids, top_qty=1.0):
+    def flatten(self, top_pids, top_qty=1.0, top_parent=""):
+        """top_pids: [pid] veya [(pid, miktar)]. top_qty: çarpan."""
         rows = []
 
         def walk(pid, qty, total, level, pos, path, parent_code):
@@ -413,8 +414,9 @@ class BomExplorer:
                 walk(cpid, lq, total * lq, level + 1, f"{pos}.{i}",
                      path | {pid}, prod.get("default_code") or prod.get("name"))
 
-        for i, pid in enumerate(top_pids, 1):
-            walk(pid, top_qty, top_qty, 0, str(i), frozenset(), "")
+        for i, top in enumerate(top_pids, 1):
+            pid, q = top if isinstance(top, tuple) else (top, 1.0)
+            walk(pid, q, q * top_qty, 0, str(i), frozenset(), top_parent)
         return rows
 
 
@@ -645,21 +647,74 @@ def parse_odoo_link(text):
                       "linki kopyala (içinde 'id=' ve 'model=' olmalı).")
 
 
-def resolve_input(odoo, text):
-    """-> (product.product id, etiket, BOM | None, uyarı | None)"""
+ORDER_FIELDS = ["id", "name", "partner_id", "client_order_ref", "state"]
+
+
+def order_url(base_url, oid):
+    return f"{base_url}/web#id={oid}&model=sale.order&view_type=form"
+
+
+def product_url(base_url, tid):
+    return f"{base_url}/web#id={tid}&model=product.template&view_type=form"
+
+
+def _find_order(odoo, text):
+    try:
+        r = odoo.search_read("sale.order", [("name", "=ilike", text)], ORDER_FIELDS, limit=1)
+    except xmlrpc.client.Fault:
+        return None                    # satış modülü yok veya yetki yok
+    return r[0] if r else None
+
+
+def order_tops(odoo, order):
+    """Sipariş satırları -> [(product.product id, miktar)]; bölüm, not ve hizmet satırları atlanır."""
+    lines = odoo.search_read("sale.order.line", [("order_id", "=", order["id"])],
+                             ["product_id", "product_uom_qty", "display_type", "sequence"],
+                             order="sequence, id")
+    lines = [ln for ln in lines if ln.get("product_id") and not ln.get("display_type")
+             and (ln.get("product_uom_qty") or 0) > 0]
+    pids = list(OrderedDict.fromkeys(m2o_id(ln["product_id"]) for ln in lines))
+    types = {p["id"]: p.get("type") for p in odoo.read("product.product", pids, ["type"])}
+    return [(m2o_id(ln["product_id"]), float(ln["product_uom_qty"])) for ln in lines
+            if types.get(m2o_id(ln["product_id"])) != "service"]
+
+
+def _order_source(odoo, order):
+    tops = order_tops(odoo, order)
+    if not tops:
+        raise ExportError(f"{order['name']} siparişinde ürün satırı yok.")
+    title = " / ".join(x for x in (m2o_name(order.get("partner_id")), order.get("client_order_ref") or "") if x)
+    warn = "Sipariş iptal edilmiş." if order.get("state") == "cancel" else None
+    return {"kind": "order", "pid": None, "bom": None, "warn": warn, "tops": tops,
+            "label": safe_name(order["name"]), "title": title or order["name"], "order_id": order["id"],
+            "url": order_url(odoo.url, order["id"])}
+
+
+def resolve_source(odoo, text):
+    """Ürün kodu, sipariş numarası veya Odoo bağlantısı ->
+    {kind: product|order, pid, label, title, bom, warn, tops: [(pid, miktar)], url}"""
     text = (text or "").strip()
     if not text:
-        raise ExportError("Ürün kodu veya linki boş.")
+        raise ExportError("Ürün kodu, sipariş numarası veya bağlantı boş.")
     link = parse_odoo_link(text)
     warn, bom = None, None
     if link is None:
-        r = odoo.search_read("product.product", [("default_code", "=", text)], ["id"], limit=1) or \
-            odoo.search_read("product.product", [("default_code", "=ilike", text)], ["id"], limit=1)
+        r = odoo.search_read("product.product", [("default_code", "=", text)], ["id"], limit=1)
         if not r:
-            raise ExportError(f"'{text}' kodlu ürün bulunamadı.")
+            order = _find_order(odoo, text)
+            if order:
+                return _order_source(odoo, order)
+            r = odoo.search_read("product.product", [("default_code", "=ilike", text)], ["id"], limit=1)
+        if not r:
+            raise ExportError(f"'{text}' kodlu ürün veya sipariş bulunamadı.")
         pid = r[0]["id"]
     else:
         model, rid = link
+        if model == "sale.order":
+            o = odoo.read("sale.order", [rid], ORDER_FIELDS)
+            if not o:
+                raise ExportError(f"Sipariş #{rid} bulunamadı.")
+            return _order_source(odoo, o[0])
         if model == "product.product":
             pid = rid
         elif model == "product.template":
@@ -680,12 +735,22 @@ def resolve_input(odoo, text):
                                      [("product_tmpl_id", "=", m2o_id(bom["product_tmpl_id"]))], ["id"], limit=1)
                 pid = r[0]["id"]
         else:
-            raise ExportError(f"Bu link bir ürün/BOM sayfası değil ({model}).")
-    p = odoo.read("product.product", [pid], ["default_code", "name"])
+            raise ExportError(f"Bu link bir ürün, BOM veya sipariş sayfası değil ({model}).")
+    p = odoo.read("product.product", [pid], ["default_code", "name", "product_tmpl_id"])
     if not p:
         raise ExportError("Ürün bulunamadı veya erişim yetkin yok.")
-    label = safe_name(p[0].get("default_code") or p[0].get("name"))
-    return pid, label, bom, warn
+    p = p[0]
+    return {"kind": "product", "pid": pid, "bom": bom, "warn": warn, "tops": [(pid, 1.0)],
+            "label": safe_name(p.get("default_code") or p.get("name")), "title": p.get("name") or "",
+            "url": product_url(odoo.url, m2o_id(p["product_tmpl_id"]))}
+
+
+def resolve_input(odoo, text):
+    """-> (product.product id, etiket, BOM | None, uyarı | None). Yalnızca ürün."""
+    src = resolve_source(odoo, text)
+    if src["kind"] != "product":
+        raise ExportError(f"'{text}' bir sipariş; ürün kodu bekleniyor.")
+    return src["pid"], src["label"], src["bom"], src["warn"]
 
 
 # --------------------------------------------------------------------------- #
@@ -705,14 +770,35 @@ def aggregate(rows):
 class Analysis:
     """Okunmuş ürün ağacı; önizleme ve indirmede ortak kullanılır."""
 
-    def __init__(self, odoo, pid, label, qty, ex, rows, classifier):
+    def __init__(self, odoo, pid, label, qty, ex, rows, classifier, kind="product", title="", url="",
+                 tops=None):
         self.odoo, self.pid, self.label, self.qty = odoo, pid, label, qty
-        self.ex, self.rows = ex, rows
-        self.agg = aggregate(rows)
+        self.kind, self.title, self.url = kind, title, url
+        self.tops = tops or [(pid, 1.0)]
+        self.ex = ex
+        self.all_rows = rows
+        self.full_agg = aggregate(rows)
         self.classifier = classifier
         self.cls = {}
         self.images = {}          # pid -> ham görsel baytları
         self.base_url = getattr(odoo, "url", "")
+        self.set_excluded(())
+
+    # ---- seçim: dışa aktarma yalnızca işaretli satırları kapsar
+    def set_excluded(self, positions):
+        """positions: işareti kaldırılmış satırların konumları ('1.2.3'). Alt satırlar da hariç tutulur."""
+        self.excluded = set(positions)
+        self.rows = [r for r in self.all_rows if not self.is_excluded(r["pos"])]
+        self.agg = aggregate(self.rows)
+
+    def is_excluded(self, pos):
+        if not self.excluded:
+            return False
+        parts = pos.split(".")
+        return any(".".join(parts[:k]) in self.excluded for k in range(1, len(parts) + 1))
+
+    def info(self, pid):
+        return self.full_agg[pid]["r"]
 
     def file_names(self, pid):
         out = defaultdict(list)
@@ -746,17 +832,20 @@ class Analysis:
         pc = set(self.classifier.prefix_classes)
         return {p: c["kategori"] for p, c in self.cls.items() if c["kategori"] in pc}
 
-    def missing_pdf_pids(self):
+    def missing_pdf_pids(self, selected_only=True):
         man = self.classifier.manufactured
-        return [p for p, ag in self.agg.items() if not self.file_names(p).get("PDF")
+        agg = self.agg if selected_only else self.full_agg
+        return [p for p, ag in agg.items() if not self.file_names(p).get("PDF")
                 and (not ag["r"]["is_leaf"] or self.cls[p]["kategori"] in man)]
 
     def link(self, pid):
-        tid = m2o_id(self.ex.products[pid]["product_tmpl_id"])
-        return f"{self.base_url}/web#id={tid}&model=product.template&view_type=form"
+        return product_url(self.base_url, m2o_id(self.ex.products[pid]["product_tmpl_id"]))
+
+    def root_link(self):
+        return self.url or (self.link(self.pid) if self.pid else "")
 
     def classify_all(self):
-        for pid, a in self.agg.items():
+        for pid, a in self.full_agg.items():
             r = a["r"]
             bom = self.ex.bom_of.get(pid)
             self.cls[pid] = self.classifier.classify(
@@ -779,26 +868,35 @@ class Analysis:
 
 
 def analyze(odoo, pid, label, qty=1.0, extra_fields=(), chatter=False, forced_bom=None,
-            classifier=None, images=False, image_cache=None, log=print, should_stop=None):
+            classifier=None, images=False, image_cache=None, log=print, should_stop=None,
+            source=None, excluded=()):
+    """source: resolve_source çıktısı (sipariş için gerekli). excluded: işaretsiz satır konumları."""
     from siniflandirma import Classifier
+    src = source or {}
+    kind = src.get("kind", "product")
+    tops = src.get("tops") or [(pid, 1.0)]
     ex = BomExplorer(odoo, extra_fields, chatter)
-    if forced_bom:
+    if forced_bom and pid:
         ex.bom_of[pid] = forced_bom
     log(f"[{label}] BOM ağacı okunuyor...")
-    ex.load_tree([pid])
-    rows = ex.flatten([pid], qty)
+    ex.load_tree([p for p, _ in tops])
+    rows = ex.flatten(tops, qty, top_parent=label if kind == "order" else "")
     log(f"  {len(rows)} satır, {len(ex.products)} benzersiz ürün")
     log("  Dosya alanları okunuyor...")
     ex.load_attachments()
     if ex.unknown:
         log(f"  {sum(len(v) for v in ex.unknown.values())} dosyanın adı yok, içeriğinden türü bulunuyor...")
         ex.resolve_unknown(log, should_stop)
-    an = Analysis(odoo, pid, label, qty, ex, rows, classifier or Classifier())
+    if pid and not src.get("title"):
+        src = dict(src, title=ex.products[pid].get("name") or "")
+    an = Analysis(odoo, pid, label, qty, ex, rows, classifier or Classifier(), kind=kind,
+                  title=src.get("title", ""), url=src.get("url", ""), tops=tops)
+    an.set_excluded(excluded)
     an.classify_all()
     if images:
         import gorsel
         if gorsel.available():
-            an.images = gorsel.fetch_images(odoo, list(an.agg), image_cache, log, should_stop)
+            an.images = gorsel.fetch_images(odoo, list(an.full_agg), image_cache, log, should_stop)
         else:
             log("  (Pillow kurulu değil, görseller atlandı)")
     return an
@@ -807,7 +905,8 @@ def analyze(odoo, pid, label, qty=1.0, extra_fields=(), chatter=False, forced_bo
 def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=1.0,
                latest_only=False, dxf_qty=True, qty_in_name=False, extra_fields=(), clean=False,
                forced_bom=None, log=print, progress=None, should_stop=None, chatter=False,
-               analysis=None, images=True, image_cache=None, classifier=None, dxf_by_plate=False):
+               analysis=None, images=True, image_cache=None, classifier=None, dxf_by_plate=False,
+               source=None):
     """want: {PDF, DXF, IGS, BOM} alt kümesi. analysis: önceden okunmuş ağaç (isteğe bağlı)."""
     want = set(want)
     folders = [f for f in FOLDERS if f in want]
@@ -821,12 +920,15 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
     an = analysis
     if an is None or an.qty != qty:
         an = analyze(odoo, pid, label, qty, extra_fields, chatter, forced_bom, classifier,
-                     images and "BOM" in want, image_cache, log, should_stop)
+                     images and "BOM" in want, image_cache, log, should_stop, source,
+                     analysis.excluded if analysis is not None else ())
     elif images and "BOM" in want and not an.images:
         import gorsel
         if gorsel.available():
-            an.images = gorsel.fetch_images(odoo, list(an.agg), image_cache, log, should_stop)
+            an.images = gorsel.fetch_images(odoo, list(an.full_agg), image_cache, log, should_stop)
     ex, rows = an.ex, an.rows
+    if not rows:
+        raise ExportError("İşaretli satır yok.")
     warnings = []
     cycles = [r for r in rows if r["kind"] == "DÖNGÜ!"]
     if cycles:
@@ -862,7 +964,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
         totals[r["pid"]] += r["total"]
         if r["is_leaf"]:
             leaf.add(r["pid"])
-    asm = {r["pid"] for r in rows if not r["is_leaf"] and r["level"] > 0}
+    asm = {r["pid"] for r in rows if not r["is_leaf"] and (r["level"] > 0 or an.kind == "order")}
     stats = {"parts_unique": len(leaf), "parts_qty": sum(totals[p] for p in leaf),
              "assemblies": len(asm), "files": {}, "categories": an.category_stats()}
     n_check = sum(v["kontrol"] for v in stats["categories"].values())
