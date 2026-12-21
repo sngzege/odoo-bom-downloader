@@ -1,6 +1,6 @@
 # odoo-bom-downloader
 
-Odoo 15'teki bir ürün ağacını (BOM) alt montajlarıyla birlikte açar; parçaların PDF, DXF ve IGS dosyalarını klasörlere ayırarak indirir ve parça listesini Excel olarak oluşturur. DXF dosya adlarındaki adet, montajdaki toplam adede göre güncellenir; sac parçalar plakaya (malzeme-kalınlık) göre gruplanır, parçalar sınıflandırılır ve eksik teknik resimler listelenir.
+Odoo 15'teki bir ürün ağacını (BOM) veya satış siparişindeki ürünleri alt montajlarıyla birlikte açar; parçaların PDF, DXF ve IGS dosyalarını klasörlere ayırarak indirir ve parça listesini Excel olarak oluşturur. DXF dosya adlarındaki adet, montajdaki toplam adede göre güncellenir; sac parçalar plakaya (malzeme-kalınlık) göre gruplanır, parçalar sınıflandırılır ve eksik teknik resimler listelenir.
 
 ## Kurulum ve kullanım
 
@@ -14,7 +14,8 @@ Odoo 15'teki bir ürün ağacını (BOM) alt montajlarıyla birlikte açar; par�
    | Şifre / API anahtarı | Odoo giriş şifresi |
 
    **Bağlantıyı Test Et** ve **Kaydet**.
-3. İç referansı veya Odoo ürün bağlantısını yazın, miktarı girin, **Listeye Ekle**.
-4. **Tümünü İndir**. Dosyalar `İndirilenler\<iç referans>` klasörüne kaydedilir.
+3. İç referansı, sipariş numarasını (ör. SO2366) veya Odoo bağlantısını yazın, miktarı girin, **Getir**.
+4. Ürün Ağacı sayfasında dışa aktarılmayacak satırların işaretini kaldırın.
+5. **Bu Sekmeyi İndir** veya **Tümünü İndir**. Dosyalar `İndirilenler\<iç referans>` klasörüne kaydedilir.
 
 Yeni sürüm için: Ayarlar > **Güncelle**.

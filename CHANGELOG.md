@@ -1,5 +1,13 @@
 # Değişiklikler
 
+## 0.5.0
+- Giriş kutusunda satış siparişi numarası (ör. SO2366) veya sipariş bağlantısı: sipariş satırlarındaki ürünler alt montajlarıyla açılır; bölüm, not ve hizmet satırları atlanır
+- Ürün Ağacı varsayılan kapalı gelir (tek ürünlü sekmede kök montaj açık); açık satırlar yenilemede korunur
+- Ürün Ağacı'nda her satırda işaret kutusu, varsayılan işaretli. Montajın işareti kaldırılınca alt satırları da hariç tutulur
+- PDF, DXF, IGS ve Excel yalnızca işaretli satırları kapsar; adetler ve kategori sayfaları seçime göre hesaplanır
+- Tümünü Aç / Tümünü Kapat / Tümünü İşaretle / İşaretleri Kaldır; Boşluk tuşu ve sağ tık ile işaretleme
+- Excel Özet: sipariş bilgisi ve hariç tutulan satır sayısı
+
 ## 0.4.0
 - Sekme içinde kategori sayfaları: Ürün Ağacı, Boru/Profil, Sac/Plaka, Bağlantı Elemanları, Sarf Malzemeler, Kategori Yok; diğer sınıflar parça varsa listelenir
 - Kategori Yok sayfası: Atanacak Kategori sütunu, toplu atama, Onayla ile parçalar seçilen sayfaya taşınır
