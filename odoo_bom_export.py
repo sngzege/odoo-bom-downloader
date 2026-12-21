@@ -9,7 +9,7 @@ Odoo 15 ürün ağacı ve teknik dosya dışa aktarımı (çekirdek + komut sat�
 Bağlantı: --url --db --user --key veya ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 import argparse
 import base64
@@ -189,10 +189,13 @@ class BomExplorer:
         self.bom_of = {}        # product.product id -> bom dict | None
         self.lines = {}         # bom id -> [line dict]
         self.atts = defaultdict(list)   # product.product id -> [att dict]
+        self._att_done = set()          # ekleri okunmuş ürünler
 
     # ---- toplu okuma (az RPC çağrısı için) ----
     def ensure_products(self, pids):
         missing = [p for p in set(pids) if p not in self.products]
+        if not missing:
+            return
         for p in self.o.read("product.product", missing, PRODUCT_FIELDS):
             self.products[p["id"]] = p
 
@@ -281,7 +284,11 @@ class BomExplorer:
         return out
 
     def load_attachments(self):
-        pids = list(self.products)
+        """Yalnızca ekleri henüz okunmamış ürünler için çalışır."""
+        pids = [p for p in self.products if p not in self._att_done]
+        if not pids:
+            return
+        self._att_done.update(pids)
         tmpl_to_pids = defaultdict(list)
         for p in pids:
             tmpl_to_pids[m2o_id(self.products[p]["product_tmpl_id"])].append(p)
@@ -383,7 +390,7 @@ class BomExplorer:
 
     # ---- ağacı satırlara dök ----
     def flatten(self, top_pids, top_qty=1.0, top_parent=""):
-        """top_pids: [pid] veya [(pid, miktar)]. top_qty: çarpan."""
+        """top_pids: [pid], [(pid, miktar)] veya [(pid, miktar, üst)]. top_qty: çarpan."""
         rows = []
 
         def walk(pid, qty, total, level, pos, path, parent_code):
@@ -415,8 +422,9 @@ class BomExplorer:
                      path | {pid}, prod.get("default_code") or prod.get("name"))
 
         for i, top in enumerate(top_pids, 1):
-            pid, q = top if isinstance(top, tuple) else (top, 1.0)
-            walk(pid, q, q * top_qty, 0, str(i), frozenset(), top_parent)
+            top = tuple(top) if isinstance(top, (tuple, list)) else (top, 1.0)
+            pid, q = top[0], top[1]
+            walk(pid, q, q * top_qty, 0, str(i), frozenset(), top[2] if len(top) > 2 else top_parent)
         return rows
 
 
@@ -753,6 +761,34 @@ def resolve_input(odoo, text):
     return src["pid"], src["label"], src["bom"], src["warn"]
 
 
+def expand_entries(odoo, text, qty):
+    """Özel montaja eklenecek kalemler: ürün / montaj tek kalem, sipariş satırları ayrı kalem."""
+    src = resolve_source(odoo, text)
+    if src["kind"] == "order":
+        return [{"pid": p, "qty": q * qty, "origin": src["label"], "bom": None} for p, q in src["tops"]], src
+    return [{"pid": src["pid"], "qty": qty, "origin": "", "bom": src["bom"]}], src
+
+
+def merge_entries(entries, new):
+    """Aynı ürün ve aynı kaynak tek kalemde toplanır."""
+    out = [dict(e) for e in entries]
+    for n in new:
+        key = (n["pid"], n["origin"], (n["bom"] or {}).get("id"))
+        hit = next((e for e in out if (e["pid"], e["origin"], (e["bom"] or {}).get("id")) == key), None)
+        if hit:
+            hit["qty"] += n["qty"]
+        else:
+            out.append(dict(n))
+    return out
+
+
+def custom_source(label, entries, title="Özel montaj"):
+    return {"kind": "custom", "pid": None, "bom": None, "warn": None, "label": safe_name(label),
+            "title": title, "url": "", "entries": [dict(e) for e in entries],
+            "tops": [(e["pid"], e["qty"], e["origin"]) for e in entries],
+            "boms": {e["pid"]: e["bom"] for e in entries if e.get("bom")}}
+
+
 # --------------------------------------------------------------------------- #
 #  Analiz
 # --------------------------------------------------------------------------- #
@@ -774,7 +810,7 @@ class Analysis:
                  tops=None):
         self.odoo, self.pid, self.label, self.qty = odoo, pid, label, qty
         self.kind, self.title, self.url = kind, title, url
-        self.tops = tops or [(pid, 1.0)]
+        self.tops = tops if tops is not None else [(pid, 1.0)]
         self.ex = ex
         self.all_rows = rows
         self.full_agg = aggregate(rows)
@@ -869,17 +905,19 @@ class Analysis:
 
 def analyze(odoo, pid, label, qty=1.0, extra_fields=(), chatter=False, forced_bom=None,
             classifier=None, images=False, image_cache=None, log=print, should_stop=None,
-            source=None, excluded=()):
+            source=None, excluded=(), explorer=None):
     """source: resolve_source çıktısı (sipariş için gerekli). excluded: işaretsiz satır konumları."""
     from siniflandirma import Classifier
     src = source or {}
     kind = src.get("kind", "product")
-    tops = src.get("tops") or [(pid, 1.0)]
-    ex = BomExplorer(odoo, extra_fields, chatter)
+    tops = src["tops"] if "tops" in src else [(pid, 1.0)]
+    ex = explorer or BomExplorer(odoo, extra_fields, chatter)
     if forced_bom and pid:
         ex.bom_of[pid] = forced_bom
+    for bpid, bom in (src.get("boms") or {}).items():
+        ex.bom_of[bpid] = bom
     log(f"[{label}] BOM ağacı okunuyor...")
-    ex.load_tree([p for p, _ in tops])
+    ex.load_tree([t[0] for t in tops])
     rows = ex.flatten(tops, qty, top_parent=label if kind == "order" else "")
     log(f"  {len(rows)} satır, {len(ex.products)} benzersiz ürün")
     log("  Dosya alanları okunuyor...")
@@ -964,7 +1002,7 @@ def run_export(odoo, pid, label, outdir, want=("PDF", "DXF", "IGS", "BOM"), qty=
         totals[r["pid"]] += r["total"]
         if r["is_leaf"]:
             leaf.add(r["pid"])
-    asm = {r["pid"] for r in rows if not r["is_leaf"] and (r["level"] > 0 or an.kind == "order")}
+    asm = {r["pid"] for r in rows if not r["is_leaf"] and (r["level"] > 0 or an.kind != "product")}
     stats = {"parts_unique": len(leaf), "parts_qty": sum(totals[p] for p in leaf),
              "assemblies": len(asm), "files": {}, "categories": an.category_stats()}
     n_check = sum(v["kontrol"] for v in stats["categories"].values())

@@ -16,6 +16,7 @@ Odoo 15'teki bir ürün ağacını (BOM) veya satış siparişindeki ürünleri 
    **Bağlantıyı Test Et** ve **Kaydet**.
 3. İç referansı, sipariş numarasını (ör. SO2366) veya Odoo bağlantısını yazın, miktarı girin, **Getir**.
 4. Ürün Ağacı sayfasında dışa aktarılmayacak satırların işaretini kaldırın.
-5. **Bu Sekmeyi İndir** veya **Tümünü İndir**. Dosyalar `İndirilenler\<iç referans>` klasörüne kaydedilir.
+5. Birden fazla ürün, montaj veya siparişi tek listede toplamak için **＋ Montaj Oluştur** sekmesine tıklayın; kod ve adet girip **Ekle**.
+6. **Bu Sekmeyi İndir** veya **Tümünü İndir**. Dosyalar `İndirilenler\<iç referans>` klasörüne kaydedilir.
 
 Yeni sürüm için: Ayarlar > **Güncelle**.

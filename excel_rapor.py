@@ -233,10 +233,10 @@ def write_bom_excel(path, an, files=None, meta=None, downloaded=(), images=True)
     _plate_summary(ws, leaves)
     _section_summary(ws, leaves)
     missing = missing_pdf(parts.values(), an.classifier.manufactured)
-    asm = sum(1 for p in parts.values() if not p["is_leaf"]) - (0 if an.kind == "order" else 1)
+    asm = sum(1 for p in parts.values() if not p["is_leaf"]) - (1 if an.kind == "product" else 0)
     excluded = len(an.all_rows) - len(an.rows)
     ws.ws.append([])
-    for k, v in [("Sipariş" if an.kind == "order" else "Ürün", f"{an.label}  {an.title}"),
+    for k, v in [({"order": "Sipariş", "custom": "Özel Montaj"}.get(an.kind, "Ürün"), f"{an.label}  {an.title}"),
                  ("Miktar", an.qty), ("Alt Montaj", max(asm, 0)), ("Eksik PDF", len(missing)),
                  ("Hariç Tutulan Satır", excluded or ""),
                  ("Oluşturma", datetime.now().strftime("%Y-%m-%d %H:%M")),
