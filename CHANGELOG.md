@@ -1,5 +1,11 @@
 # Değişiklikler
 
+## 0.6.0
+- '＋ Montaj Oluştur' sekmesi: boş özel montaj açılır; ürün, montaj ve siparişler istenen adette eklenir, tek liste olarak dışa aktarılır
+- Siparişin satırları ayrı kalem olarak eklenir (kaynak sipariş no ile); aynı kalem tekrar eklenince adet toplanır
+- Üst satırlarda düzenlenebilir Miktar hücresi; Delete veya sağ tık ile kalemi çıkarma; sekme adı değiştirilebilir
+- Adet değişikliği Odoo'dan yeniden okuma yapmaz; ekler yalnızca yeni ürünler için okunur
+
 ## 0.5.0
 - Giriş kutusunda satış siparişi numarası (ör. SO2366) veya sipariş bağlantısı: sipariş satırlarındaki ürünler alt montajlarıyla açılır; bölüm, not ve hizmet satırları atlanır
 - Ürün Ağacı varsayılan kapalı gelir (tek ürünlü sekmede kök montaj açık); açık satırlar yenilemede korunur

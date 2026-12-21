@@ -185,7 +185,8 @@ TIPS = {
     "stop": "Devam eden işlemi durdurur.",
     "open_dir": "Son indirmenin klasörünü açar.",
     "settings": "Odoo bağlantısı, sınıf kuralları, ipuçları ve güncelleme.",
-    "notebook": "Her montaj ayrı sekmede açılır. Sekmeyi kapatmak için sekmeye sağ tıklayın veya 'Sekmeyi Kapat'.",
+    "notebook": "Her montaj ayrı sekmede açılır. Sekmeyi kapatmak için sekmeye sağ tıklayın veya 'Sekmeyi Kapat'. "
+                "'＋ Montaj Oluştur': boş özel montaj sekmesi.",
     "pages": "Ürün Ağacı: montaj hiyerarşisi. Diğer sayfalar: her kategorinin parçaları, toplam miktarlarla. "
              "Kural ile kategorisi bulunamayan parçalar Kategori Yok sayfasındadır.",
     "excel_tab": "Bu sekmenin Excel listesini dosya indirmeden oluşturur; atanmış kategoriler dahil.",
@@ -205,6 +206,13 @@ TIPS = {
             "hariç tutulur. Boşluk tuşu seçili satırların işaretini değiştirir. Mavi: montaj, sarı: parça. "
             "Çift tık: Odoo'da aç. Sağ tık: kategori ata.",
     "tree_open": "Tüm montajları açar / kapatır.",
+    "custom_tab": "Boş bir özel montaj sekmesi açar. Ürün, montaj ve siparişler istenen adette eklenir, "
+                  "tek liste olarak dışa aktarılır.",
+    "custom_code": "Ürün / montaj iç referansı, sipariş numarası veya Odoo bağlantısı. Enter: ekle.",
+    "custom_qty": "Eklenecek adet. Siparişte satır miktarları bu sayıyla çarpılır.",
+    "custom_name": "Sekme adı; dışa aktarma klasörü ve Excel adı olarak kullanılır.",
+    "custom_tree": "Üst satırların Miktar hücresine tıklayıp adet değiştirin. Delete veya sağ tık: "
+                   "kalemi montajdan çıkar.",
     "tree_check": "Tüm satırları dışa aktarmaya dahil eder / hariç tutar.",
     "odoo_tab": "Bu montajı Odoo'da açar.",
     "close_tab": "Sekmeyi kapatır.",
@@ -878,6 +886,7 @@ class BomTab(ttk.Frame):
         self._editor = None
         self._comp = {}              # (pid, durum) -> işaret kutusu + görsel
         self._open = None            # Ürün Ağacı'nda açık satırlar (None: varsayılan)
+        self.custom = item["src"]["kind"] == "custom"
         self._tree_filtered = False
 
         # --- üst satır
@@ -886,11 +895,13 @@ class BomTab(ttk.Frame):
         self.title_var = tk.StringVar()
         ttk.Label(top, textvariable=self.title_var, font=("Segoe UI", 11, "bold")).pack(side="left")
         for text, cmd, tip in [("Sekmeyi Kapat", lambda: app.close_tab(self), TIPS["close_tab"]),
-                               ("Odoo'da Aç", lambda: webbrowser.open(item["url"]), TIPS["odoo_tab"]),
+                               ("Odoo'da Aç", lambda: webbrowser.open(self.item["url"]), TIPS["odoo_tab"]),
                                ("Excel İndir", lambda: app.export_excel(self), TIPS["excel_tab"])]:
             b = ttk.Button(top, text=text, command=cmd)
             b.pack(side="right", padx=(6, 0))
             app.tip(b, tip)
+            if text == "Odoo'da Aç" and not item["url"]:
+                b.config(state="disabled")
         ab = ttk.Button(top, text="Uygula", width=7, command=self.apply_qty)
         ab.pack(side="right", padx=(0, 6))
         self.qty_var = tk.StringVar(value=core.fmt_qty(item["qty"]))
@@ -902,6 +913,8 @@ class BomTab(ttk.Frame):
         for w in (qs, ql, ab):
             app.tip(w, TIPS["tab_qty"])
 
+        if self.custom:
+            self._make_custom_bar()
         self.stats_var = tk.StringVar()
         ttk.Label(self, textvariable=self.stats_var, foreground="#444", wraplength=1000,
                   justify="left").pack(anchor="w", pady=(2, 0))
@@ -948,6 +961,122 @@ class BomTab(ttk.Frame):
 
         self.set_analysis(item["analysis"])
 
+    def _make_custom_bar(self):
+        bar = ttk.Frame(self, padding=(0, 6, 0, 2))
+        bar.pack(fill="x")
+        lab = ttk.Label(bar, text="Kod / sipariş / bağlantı:")
+        lab.pack(side="left")
+        self.add_var = tk.StringVar()
+        ent = ttk.Entry(bar, textvariable=self.add_var, width=30, font=("Segoe UI", 10))
+        ent.pack(side="left", padx=(4, 10))
+        ent.bind("<Return>", lambda e: self.add_entry())
+        for w in (lab, ent):
+            self.app.tip(w, TIPS["custom_code"])
+        ql = ttk.Label(bar, text="Adet:")
+        ql.pack(side="left")
+        self.add_qty = tk.StringVar(value="1")
+        qs = ttk.Spinbox(bar, from_=1, to=10000, textvariable=self.add_qty, width=6)
+        qs.pack(side="left", padx=(4, 8))
+        qs.bind("<Return>", lambda e: self.add_entry())
+        for w in (ql, qs):
+            self.app.tip(w, TIPS["custom_qty"])
+        b = ttk.Button(bar, text="Ekle", command=self.add_entry)
+        b.pack(side="left")
+        self.app.tip(b, TIPS["custom_code"])
+        self.name_var = tk.StringVar(value=self.item["label"])
+        ne = ttk.Entry(bar, textvariable=self.name_var, width=22)
+        ne.pack(side="right")
+        ne.bind("<Return>", lambda e: self.rename())
+        ne.bind("<FocusOut>", lambda e: self.rename())
+        nl = ttk.Label(bar, text="Ad:")
+        nl.pack(side="right", padx=(0, 4))
+        for w in (nl, ne):
+            self.app.tip(w, TIPS["custom_name"])
+        ent.focus_set()
+
+    # ---- özel montaj
+    def add_entry(self):
+        text = self.add_var.get().strip()
+        if not text:
+            return
+        n = self.app.parse_qty(self.add_qty.get())
+        if n is None:
+            return
+        self.app.add_to_custom(self, text, n)
+
+    def entries(self):
+        return [dict(e) for e in self.item["src"]["entries"]]
+
+    def set_entry_qty(self, k, qty):
+        entries = self.entries()
+        if 0 <= k < len(entries) and entries[k]["qty"] != qty:
+            entries[k]["qty"] = qty
+            self.app.update_custom(self, entries, set(self.an.excluded))
+
+    def remove_entries(self, ks):
+        ks = sorted({k for k in ks if 0 <= k < len(self.item["src"]["entries"])})
+        if not ks:
+            return
+        entries = [e for i, e in enumerate(self.entries()) if i not in ks]
+        removed = {k + 1 for k in ks}
+        excluded = set()
+        for pos in self.an.excluded:
+            top, _, rest = pos.partition(".")
+            top = int(top)
+            if top in removed:
+                continue
+            top -= sum(1 for r in removed if r < top)
+            excluded.add(f"{top}.{rest}" if rest else str(top))
+        self.app.update_custom(self, entries, excluded)
+
+    def rename(self):
+        name = core.safe_name(self.name_var.get().strip()) if self.name_var.get().strip() else ""
+        if not name or name == self.item["label"]:
+            self.name_var.set(self.item["label"])
+            return
+        if any(t is not self and t.item["label"] == name for t in self.app.tabs):
+            messagebox.showwarning(APP_NAME, f"'{name}' adlı sekme zaten var.")
+            self.name_var.set(self.item["label"])
+            return
+        self.item["label"] = self.item["src"]["label"] = self.an.label = name
+        self.name_var.set(name)
+        self.title_var.set(f"{name}  {self.an.title}")
+        self.app.nb.tab(self, text=self.tab_text())
+
+    def _top_index(self, tv, iid):
+        """Ürün Ağacı'nda üst kalem satırı ise kalem sırası, değilse None."""
+        i = getattr(tv, "row_of", {}).get(iid)
+        if i is None:
+            return None
+        row = self.an.all_rows[i]
+        return int(row["pos"]) - 1 if row["level"] == 0 else None
+
+    def _open_qty_editor(self, tv, iid):
+        self._close_editor()
+        k = self._top_index(tv, iid)
+        bbox = tv.bbox(iid, "miktar")
+        if k is None or not bbox:
+            return
+        x, y, w, h = bbox
+        var = tk.StringVar(value=core.fmt_qty(self.item["src"]["entries"][k]["qty"]))
+        ed = ttk.Entry(tv, textvariable=var, justify="center")
+        ed.place(x=x, y=y, width=w, height=h)
+        ed.select_range(0, "end")
+        self._editor = ed
+
+        def done(_e=None):
+            if self._editor is not ed:
+                return
+            q = self.app.parse_qty(var.get())
+            self._close_editor()
+            if q is not None:
+                self.set_entry_qty(k, q)
+        ed.bind("<Return>", done)
+        ed.bind("<KP_Enter>", done)
+        ed.bind("<FocusOut>", done)
+        ed.bind("<Escape>", lambda e: self._close_editor())
+        ed.focus_set()
+
     # ---- veri
     @property
     def an(self):
@@ -955,6 +1084,8 @@ class BomTab(ttk.Frame):
 
     def tab_text(self):
         mark = "  ✓" if self.last_result else ""
+        if self.custom:
+            return f"{self.item['label']}  ({len(self.item['src']['entries'])} kalem){mark}"
         return f"{self.item['label']}  x{core.fmt_qty(self.item['qty'])}{mark}"
 
     def set_analysis(self, an):
@@ -1065,12 +1196,15 @@ class BomTab(ttk.Frame):
         tv.bind("<Double-1>", lambda e, t=tv: self.on_double(t, e))
         tv.bind("<Button-1>", lambda e, t=tv: self.click(t, e), add="+")
         tv.bind("<Button-3>", lambda e, t=tv: self.menu(t, e))
+        if name == "Ürün Ağacı" and self.custom:
+            tv.bind("<Delete>", lambda e, t=tv: self.remove_entries(
+                [k for k in (self._top_index(t, i) for i in t.selection()) if k is not None]))
         if name == "Ürün Ağacı":
             tv.bind("<space>", lambda e, t=tv: (self.toggle_rows([t.row_of[i] for i in t.selection()
                                                                   if i in t.row_of]), "break")[1])
         tv.bind("<MouseWheel>", lambda e: self._close_editor(), add="+")
         bind_zoom(tv, self.app)
-        self.app.tip(tv, TIPS["tree"] if name == "Ürün Ağacı" else
+        self.app.tip(tv, (TIPS["tree"] + ("\n" + TIPS["custom_tree"] if self.custom else "")) if name == "Ürün Ağacı" else
                      (TIPS["yok_table"] if name == YOK else TIPS["cat_table"]))
         tv.pid_of = {}
         tv.page_name = name
@@ -1265,7 +1399,10 @@ class BomTab(ttk.Frame):
             tags = self._tags(row["pid"], row["level"], row["is_leaf"], active and i not in hit)
             if state == "off":
                 tags.append("excl")
-            tv.insert(parents.get(row["level"] - 1, ""), "end", iid=iid, text=" " + (row["code"] or row["name"]),
+            text = " " + (row["code"] or row["name"])
+            if self.custom and row["level"] == 0 and row["parent"]:
+                text += f"   ({row['parent']})"
+            tv.insert(parents.get(row["level"] - 1, ""), "end", iid=iid, text=text,
                       values=self._row(tv, row["pid"], row["qty"], row["total"], []),
                       tags=tags, open=active or iid in self._open, image=self._tree_image(row["pid"], state))
             tv.pid_of[iid] = row["pid"]
@@ -1477,10 +1614,16 @@ class BomTab(ttk.Frame):
             return
         if tv.page_name == YOK and tv.identify_column(event.x) == f"#{list(tv['columns']).index('atanacak') + 1}":
             self.after(10, lambda: self._open_editor(tv, iid))
+        elif (self.custom and tv.page_name == "Ürün Ağacı" and self._top_index(tv, iid) is not None
+              and tv.identify_column(event.x) == f"#{list(tv['columns']).index('miktar') + 1}"):
+            self.after(10, lambda: self._open_qty_editor(tv, iid))
 
     def on_double(self, tv, event):
         iid = tv.identify_row(event.y)
         if tv.page_name == "Ürün Ağacı" and on_image(tv, event):
+            return "break"
+        if (self.custom and tv.page_name == "Ürün Ağacı"
+                and tv.identify_column(event.x) == f"#{list(tv['columns']).index('miktar') + 1}"):
             return "break"
         if tv.page_name == YOK and tv.identify_column(event.x) == f"#{list(tv['columns']).index('atanacak') + 1}":
             return
@@ -1508,6 +1651,10 @@ class BomTab(ttk.Frame):
             idx = [tv.row_of[i] for i in tv.selection() if i in tv.row_of]
             m.add_command(label="İşaretle", command=lambda: self.set_rows(idx, True))
             m.add_command(label="İşareti Kaldır", command=lambda: self.set_rows(idx, False))
+            tops = [k for k in (self._top_index(tv, i) for i in tv.selection()) if k is not None]
+            if self.custom and tops:
+                m.add_command(label="Adet Değiştir", command=lambda: self._open_qty_editor(tv, iid))
+                m.add_command(label="Montajdan Çıkar", command=lambda: self.remove_entries(tops))
             m.add_separator()
         m.add_command(label="Odoo'da Aç", command=lambda: self.open_item(tv, iid))
         if self.an.images.get(pid):
@@ -1673,11 +1820,13 @@ class App:
         self.tip(self.nb, TIPS["notebook"])
         self.nb.bind("<Button-3>", self.tab_menu)
         self.nb.bind("<Button-2>", self.tab_middle)
-        self.empty = ttk.Frame(self.nb, padding=30)
-        ttk.Label(self.empty, text="Soldaki kutuya montajın iç referansını yazıp Getir'e basın.\n"
-                                   "Her montaj ayrı sekmede açılır.", foreground="#666",
-                  font=("Segoe UI", 11), justify="left").pack(anchor="nw")
-        self.nb.add(self.empty, text="  Başlangıç  ")
+        self.nb.bind("<Button-1>", self.tab_click, add="+")
+        self.nb.bind("<<NotebookTabChanged>>", self.tab_changed, add="+")
+        self.custom_no = 0
+        self.empty = None
+        self.plus = ttk.Frame(self.nb)
+        self.nb.add(self.plus, text="  ＋ Montaj Oluştur  ")
+        self.show_empty()
 
         self.apply_tips()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -1864,12 +2013,13 @@ class App:
         return next((t for t in self.tabs if str(t) == sel), None)
 
     # ------------------------------------------------------------------ getir
-    def _analyze(self, put, src, qty, excluded=()):
+    def _analyze(self, put, src, qty, excluded=(), explorer=None):
         extra = self.cfg.get("extra_field", "").strip()
         return core.analyze(self.odoo, src["pid"], src["label"], qty, extra_fields=[extra] if extra else [],
                             forced_bom=src["bom"], classifier=self.make_classifier(), images=self.opt("images"),
                             image_cache=image_cache_dir(), log=lambda m: put(("log", m)),
-                            should_stop=self.stop_flag.is_set, source=src, excluded=excluded)
+                            should_stop=self.stop_flag.is_set, source=src, excluded=excluded,
+                            explorer=explorer)
 
     def fetch(self, text=None, qty=None):
         text = (text if text is not None else self.input_var.get()).strip()
@@ -1893,14 +2043,8 @@ class App:
         self.run_bg(work, f"'{text}' okunuyor...")
 
     def on_fetched(self, item):
-        if self.empty is not None:
-            self.nb.forget(self.empty)
-            self.empty.destroy()
-            self.empty = None
         tab = BomTab(self, self.nb, item)
-        self.tabs.append(tab)
-        self.nb.add(tab, text=tab.tab_text())
-        self.nb.select(tab)
+        self.add_tab(tab)
         self.input_var.set("")
         an = item["analysis"]
         n = sum(v["kontrol"] for v in an.category_stats().values())
@@ -1912,7 +2056,8 @@ class App:
         it = tab.item
 
         def work(put):
-            put(("reanalyzed", (tab, qty, self._analyze(put, it["src"], qty, it["analysis"].excluded))))
+            ex = it["analysis"].ex if it["analysis"].ex.o is not None else None
+            put(("reanalyzed", (tab, qty, self._analyze(put, it["src"], qty, it["analysis"].excluded, ex))))
         self.run_bg(work, f"{it['label']} yeniden hesaplanıyor...")
 
     def on_images_toggled(self):
@@ -1931,9 +2076,100 @@ class App:
 
     def close_tab(self, tab):
         if tab in self.tabs:
+            i = self.tabs.index(tab)
             self.tabs.remove(tab)
+            if self.tabs and str(tab) == self.nb.select():
+                self.nb.select(self.tabs[min(i, len(self.tabs) - 1)])
+            elif not self.tabs:
+                self.show_empty()
             self.nb.forget(tab)
             tab.destroy()
+
+    def show_empty(self):
+        if self.empty is not None:
+            return
+        self.empty = ttk.Frame(self.nb, padding=30)
+        ttk.Label(self.empty, text="Soldaki kutuya montajın iç referansını veya sipariş numarasını yazıp "
+                                   "Getir'e basın.\nHer montaj ayrı sekmede açılır.\n\n"
+                                   "Birden fazla ürün, montaj ve siparişi tek listede toplamak için "
+                                   "'＋ Montaj Oluştur' sekmesine tıklayın.", foreground="#666",
+                  font=("Segoe UI", 11), justify="left").pack(anchor="nw")
+        self.nb.insert(self.plus, self.empty, text="  Başlangıç  ")
+        self.nb.select(self.empty)
+
+    def add_tab(self, tab):
+        if self.empty is not None:
+            self.nb.forget(self.empty)
+            self.empty.destroy()
+            self.empty = None
+        self.tabs.append(tab)
+        self.nb.insert(self.plus, tab, text=tab.tab_text())
+        self.nb.select(tab)
+
+    def tab_click(self, event):
+        try:
+            idx = self.nb.index(f"@{event.x},{event.y}")
+        except tk.TclError:
+            return None
+        if self.nb.tabs()[idx] == str(self.plus):
+            self.create_custom()
+            return "break"
+        return None
+
+    def tab_changed(self, _e=None):
+        if self.nb.select() == str(self.plus):      # klavye ile seçildiyse geri dön
+            target = self.empty if self.empty is not None else (self.tabs[-1] if self.tabs else None)
+            if target is not None:
+                self.nb.select(target)
+
+    # ------------------------------------------------------------------ özel montaj
+    def create_custom(self):
+        self.custom_no += 1
+        names = {t.item["label"] for t in self.tabs}
+        while f"Yeni Montaj {self.custom_no}" in names:
+            self.custom_no += 1
+        label = f"Yeni Montaj {self.custom_no}"
+        src = core.custom_source(label, [], "0 kalem")
+        an = core.analyze(None, None, label, 1.0, source=src, classifier=self.make_classifier(), log=lambda m: None)
+        item = dict(pid=None, label=label, bom=None, warn=None, name=src["title"], qty=1.0, url="",
+                    analysis=an, src=src, key=("custom", self.custom_no))
+        tab = BomTab(self, self.nb, item)
+        self.add_tab(tab)
+        tab.status_var.set("Kod, sipariş numarası veya bağlantı yazıp Ekle'ye basın.")
+
+    def _custom_analyze(self, put, tab, entries, excluded):
+        src = core.custom_source(tab.item["label"], entries, f"{len(entries)} kalem")
+        ex = tab.an.ex if tab.an.ex.o is not None else None
+        return src, self._analyze(put, src, tab.item["qty"], excluded, explorer=ex)
+
+    def add_to_custom(self, tab, text, n):
+        def work(put):
+            new, src = core.expand_entries(self.odoo, text, n)
+            entries = core.merge_entries(tab.item["src"]["entries"], new)
+            nsrc, an = self._custom_analyze(put, tab, entries, set(tab.an.excluded))
+            what = f"{src['label']} siparişi ({len(new)} satır)" if src["kind"] == "order" else src["label"]
+            put(("custom_done", (tab, nsrc, an, f"Eklendi: {what} x{core.fmt_qty(n)}", True)))
+        self.run_bg(work, f"'{text}' ekleniyor...")
+
+    def update_custom(self, tab, entries, excluded):
+        def work(put):
+            nsrc, an = self._custom_analyze(put, tab, entries, excluded)
+            put(("custom_done", (tab, nsrc, an, f"{len(entries)} kalem", False)))
+        self.run_bg(work, f"{tab.item['label']} güncelleniyor...")
+
+    def on_custom_done(self, tab, src, an, msg, added):
+        if tab not in self.tabs:
+            return
+        tab.item["src"] = src
+        tab.item["name"] = src["title"]
+        tab.last_result = None
+        tab.set_analysis(an)
+        tab.status_var.set(msg)
+        self.nb.tab(tab, text=tab.tab_text())
+        if added:
+            tab.add_var.set("")
+            tab.add_qty.set("1")
+        self.status.set("Hazır.")
 
     def _tab_at(self, event):
         try:
@@ -1951,7 +2187,8 @@ class App:
         m.add_command(label="Sekmeyi Kapat", command=lambda: self.close_tab(tab))
         m.add_command(label="Diğer Sekmeleri Kapat",
                       command=lambda: [self.close_tab(t) for t in list(self.tabs) if t is not tab])
-        m.add_command(label="Odoo'da Aç", command=lambda: webbrowser.open(tab.item["url"]))
+        if tab.item["url"]:
+            m.add_command(label="Odoo'da Aç", command=lambda: webbrowser.open(tab.item["url"]))
         m.tk_popup(event.x_root, event.y_root)
 
     def tab_middle(self, event):
@@ -2164,6 +2401,8 @@ class App:
                     self.status.set(f"[{n}/{total_jobs}] dosya {i} / {t}")
                 elif kind == "excel_done":
                     self.on_excel_done(*data)
+                elif kind == "custom_done":
+                    self.on_custom_done(*data)
                 elif kind == "fetched":
                     self.on_fetched(data)
                 elif kind == "select_tab":

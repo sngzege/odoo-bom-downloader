@@ -294,5 +294,54 @@ class TestOrderAndSelection(unittest.TestCase):
                             log=quiet)
 
 
+class TestCustomAssembly(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.odoo = FakeOdoo()
+
+    def build(self, *items):
+        entries = []
+        for text, n in items:
+            new, _ = core.expand_entries(self.odoo, text, n)
+            entries = core.merge_entries(entries, new)
+        return entries
+
+    def test_entries(self):
+        e = self.build(("AS-3050", 2), ("SO2366", 1), ("AS-3050", 1))
+        self.assertEqual([(x["pid"], x["qty"], x["origin"]) for x in e],
+                         [(2, 3, ""), (1, 2.0, "SO2366"), (2, 1.0, "SO2366")])
+
+    def test_custom_export(self):
+        e = self.build(("AS-3050", 2), ("PR-7001", 5))
+        src = core.custom_source("Yeni Montaj 1", e, "2 kalem")
+        an = core.analyze(self.odoo, None, src["label"], source=src, log=quiet)
+        self.assertEqual([r["code"] for r in an.all_rows if r["level"] == 0], ["AS-3050", "PR-7001"])
+        self.assertEqual(an.full_agg[3]["total"], 4)                 # 2 x 2
+        out = os.path.join(self.tmp, src["label"])
+        res = core.run_export(self.odoo, None, src["label"], out, want={"DXF", "BOM"}, analysis=an, log=quiet)
+        self.assertIn("PR-3262-stnpsl304-2mm-4adet..DXF", sorted(os.listdir(os.path.join(out, "DXF"))))
+        from openpyxl import load_workbook
+        vals = [c.value for row in load_workbook(res["xlsx"])["Özet"].iter_rows() for c in row]
+        self.assertIn("Özel Montaj", vals)
+
+    def test_empty_custom(self):
+        src = core.custom_source("Bos", [])
+        an = core.analyze(self.odoo, None, "Bos", source=src, log=quiet)
+        self.assertEqual(an.all_rows, [])
+        with self.assertRaises(core.ExportError):
+            core.run_export(self.odoo, None, "Bos", os.path.join(self.tmp, "b"), want={"BOM"}, analysis=an,
+                            log=quiet)
+
+    def test_explorer_reused(self):
+        e = self.build(("AS-3050", 1))
+        an = core.analyze(self.odoo, None, "M", source=core.custom_source("M", e), log=quiet)
+        n_calls = len(self.odoo.calls)
+        e[0]["qty"] = 4
+        an2 = core.analyze(self.odoo, None, "M", source=core.custom_source("M", e), log=quiet, explorer=an.ex)
+        self.assertEqual(len(self.odoo.calls), n_calls)              # adet değişimi Odoo'ya gitmez
+        self.assertEqual(an2.full_agg[3]["total"], 8)
+        self.assertEqual(len(an2.ex.atts[3]), len(an.ex.atts[3]))    # ekler tekrarlanmaz
+
+
 if __name__ == "__main__":
     unittest.main()
