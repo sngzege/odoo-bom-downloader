@@ -20,3 +20,7 @@ Odoo 15'teki bir ürün ağacını (BOM) veya satış siparişindeki ürünleri 
 6. **Bu Sekmeyi İndir** veya **Tümünü İndir**. Dosyalar `İndirilenler\<iç referans>` klasörüne kaydedilir.
 
 Yeni sürüm için: Ayarlar > **Güncelle**.
+
+## Lisans
+
+[MIT](LICENSE)
